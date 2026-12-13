@@ -8,6 +8,8 @@ public:
 
     Settings settings;
     std::vector<Note> notes;
+    std::atomic<int> loops { 0 };
+    int form = 0, contour = 0;
     std::atomic<bool> preview { false };
     std::atomic<double> bpm { 92.0 };
 
@@ -15,7 +17,7 @@ public:
     {
         auto fresh = generate (s);
         const juce::SpinLock::ScopedLockType l (lock);
-        settings = s; notes = std::move (fresh); flush = true;
+        settings = s; notes = std::move (fresh.notes); form = fresh.form; contour = fresh.contour; flush = true;
     }
 
     void processBlock (juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi) override
@@ -42,6 +44,7 @@ public:
         const double perSample = bpm / 60.0 / getSampleRate(), block = n * perSample, len = loopLength (settings);
         const double now = hostPlays ? ppq : internal;
         internal += block;
+        loops = (int) std::floor (now / len);
 
         auto offset = [&] (double t) { double d = std::fmod (t - now, len); return d < 0 ? d + len : d; };
         for (const bool on : { false, true }) // primero note-off
@@ -89,11 +92,12 @@ public:
     void getStateInformation (juce::MemoryBlock& data) override
     {
         juce::MemoryOutputStream o (data, false);
-        for (int v : { settings.key, settings.scale, settings.genre, settings.sig, settings.bars, settings.seed }) o.writeInt (v);
+        for (int v : { settings.key, settings.scale, settings.genre, settings.sig, settings.bars,
+                        settings.mood, settings.prog, settings.melSeed, settings.bassSeed }) o.writeInt (v);
     }
     void setStateInformation (const void* data, int size) override
     {
-        if (size < 24) return;
+        if (size < 36) return;
         juce::MemoryInputStream in (data, (size_t) size, false);
         Settings s;
         s.key   = juce::jlimit (0, 11, in.readInt());
@@ -101,7 +105,9 @@ public:
         s.genre = juce::jlimit (0, (int) GENRES.size() - 1, in.readInt());
         s.sig   = juce::jlimit (0, 4, in.readInt());
         s.bars  = juce::jlimit (4, 8, in.readInt());
-        s.seed  = in.readInt();
+        s.mood  = juce::jlimit (0, (int) MOODS.size() - 1, in.readInt());
+        s.prog  = juce::jlimit (0, 3, in.readInt());
+        s.melSeed = in.readInt(); s.bassSeed = in.readInt();
         apply (s);
     }
 
@@ -144,7 +150,29 @@ struct DragButton : juce::TextButton
     }
 };
 
-class HexEditor : public juce::AudioProcessorEditor
+// Lectura de estilo para inspirarse; no son citas ni métodos documentados de cada productor
+static const char* const PRO[] = {
+    "Escuela Tainy: pocas notas, pad amplio y mucho espacio para la voz.",
+    "Escuela Luny Tunes: riff corto, brillante y repetido; cambia solo el final.",
+    "Escuela Luny Tunes: bajo firme y lead de 2-3 notas con contratiempo.",
+    "Escuela Sky Rompiendo: melodía pegajosa y limpia, con plucks y filtro.",
+    "Deja un compás con menos notas antes del clímax.",
+    "Canta el hook: si no puedes tararearlo, quita notas.",
+    "Filtra los acordes en el build y ábrelos en el drop.",
+    "Responde cada frase del lead con un contrapunto corto.",
+    "Acordes con 7ma, bajada de tono y textura de vinilo.",
+    "Alterna registro grave e íntimo con un gancho agudo.",
+    "Dobla el riff a la octava en el coro.",
+    "Guía las voces por 3ras y 7mas entre acordes.",
+    "Sincopa la melodía contra un bajo estable.",
+    "Alarga la nota del tiempo 1 y aligera los otros dos." };
+static const char* const THEORY[] = {
+    "Belkin: el clímax pesa más cuanto mejor se prepara (línea que sube, crescendo).",
+    "Belkin: coordina registro, disonancia y volumen para más drama.",
+    "Open Music Theory: srdc = idea, respuesta, contraste y cierre.",
+    "Open Music Theory: prueba vi-IV-I-V o IV-V-vi-I en el coro." };
+
+class HexEditor : public juce::AudioProcessorEditor, private juce::Timer
 {
 public:
     explicit HexEditor (HexProcessor& p) : AudioProcessorEditor (p), proc (p)
@@ -154,15 +182,28 @@ public:
         for (auto& g : GENRES) genre.addItem (U (g.name), genre.getNumItems() + 1);
         for (auto& s : SIGS) sig.addItem (juce::String (s.num) + "/" + juce::String (s.den), sig.getNumItems() + 1);
         bars.addItem ("4 compases", 4); bars.addItem ("8 compases", 8);
-        for (auto* c : { &key, &scale, &genre, &sig, &bars }) { addAndMakeVisible (c); c->onChange = [this] { read (false); }; }
+        for (auto& m : MOODS) mood.addItem (U (m.name), mood.getNumItems() + 1);
+        for (auto* c : { &key, &scale, &genre, &sig, &bars, &mood }) { addAndMakeVisible (c); c->onChange = [this] { read(); }; }
         genre.onChange = [this] { // el género propone escala y compás
             const auto& g = GENRES[(size_t) genre.getSelectedId() - 1];
             scale.setSelectedId (g.scale + 1, juce::dontSendNotification);
             sig.setSelectedId (g.sig + 1, juce::dontSendNotification);
-            read (false);
+            progIndex = 0; read();
         };
+        mood.onChange = [this] {
+            scale.setSelectedId (MOODS[(size_t) mood.getSelectedId() - 1].scale + 1, juce::dontSendNotification);
+            progIndex = 1; read();
+        };
+        addAndMakeVisible (autoBtn); autoBtn.setButtonText ("Auto"); startTimerHz (5);
 
-        gen.setButtonText ("Nueva idea"); gen.onClick = [this] { read (true); };
+        gen.setButtonText ("Cambiar..."); gen.onClick = [this] {
+            juce::PopupMenu menu;
+            menu.addSectionHeader (U ("¿Qué quieres cambiar?"));
+            menu.addItem (1, U ("Melodía")); menu.addItem (2, "Acordes"); menu.addItem (3, "Bajo"); menu.addItem (4, "Todo");
+            juce::Component::SafePointer<HexEditor> safe (this);
+            menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&gen),
+                                [safe] (int r) { if (safe != nullptr && r > 0) safe->change (r); });
+        };
         play.setButtonText (U ("Escuchar / Parar")); play.onClick = [this] { proc.preview = ! proc.preview; };
         save.setButtonText ("Guardar .mid"); save.onClick = [this] {
             chooser = std::make_unique<juce::FileChooser> ("Guardar MIDI", juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("hex.mid"), "*.mid");
@@ -176,7 +217,7 @@ public:
         {
             drag[i].setButtonText (names[i]);
             drag[i].make = [this, i] { return proc.writeMidi (i, juce::File::getSpecialLocation (juce::File::tempDirectory)
-                .getChildFile ("hex_" + juce::String (i) + "_" + juce::String (proc.settings.seed) + ".mid")); };
+                .getChildFile ("hex_" + juce::String (i) + "_" + juce::String (proc.settings.melSeed) + "_" + juce::String (proc.settings.prog) + "_" + juce::String (proc.settings.bassSeed) + ".mid")); };
             addAndMakeVisible (drag[i]);
         }
         info.setMultiLine (true); info.setReadOnly (true); addAndMakeVisible (info);
@@ -187,11 +228,11 @@ public:
     {
         auto r = getLocalBounds().reduced (10);
         auto row = r.removeFromTop (30);
-        for (auto* c : { &key, &scale, &genre, &sig, &bars }) c->setBounds (row.removeFromLeft (176).reduced (3, 0));
+        for (auto* c : { &key, &scale, &genre, &sig, &bars, &mood }) c->setBounds (row.removeFromLeft (146).reduced (3, 0));
         r.removeFromTop (8);
         row = r.removeFromTop (30);
-        for (juce::Button* b : { (juce::Button*) &gen, (juce::Button*) &play, (juce::Button*) &drag[0], (juce::Button*) &drag[1], (juce::Button*) &drag[2], (juce::Button*) &drag[3], (juce::Button*) &save })
-            b->setBounds (row.removeFromLeft (125).reduced (3, 0));
+        for (juce::Button* b : { (juce::Button*) &gen, (juce::Button*) &play, (juce::Button*) &drag[0], (juce::Button*) &drag[1], (juce::Button*) &drag[2], (juce::Button*) &drag[3], (juce::Button*) &save, (juce::Button*) &autoBtn })
+            b->setBounds (row.removeFromLeft (110).reduced (3, 0));
         r.removeFromTop (8);
         auto top = r.removeFromTop (340);
         circle = top.removeFromLeft (340).toFloat();
@@ -245,17 +286,34 @@ public:
         const bool minor = dist < R * 0.69f;
         key.setSelectedId ((i * 7 + (minor ? 9 : 0)) % 12 + 1, juce::dontSendNotification);
         scale.setSelectedId (minor ? 6 : 1, juce::dontSendNotification);
-        read (false);
+        read();
     }
 
 private:
-    void read (bool newSeed)
+    void read()
     {
         Settings s = proc.settings;
         s.key = key.getSelectedId() - 1; s.scale = scale.getSelectedId() - 1; s.genre = genre.getSelectedId() - 1;
-        s.sig = sig.getSelectedId() - 1; s.bars = bars.getSelectedId();
-        if (newSeed) s.seed = juce::Random::getSystemRandom().nextInt (1000000);
+        s.sig = sig.getSelectedId() - 1; s.bars = bars.getSelectedId(); s.mood = mood.getSelectedId() - 1;
+        if (progIndex >= 0) { s.prog = progIndex; progIndex = -1; }
         proc.apply (s); show();
+    }
+
+    void change (int what) // 1 melodía, 2 acordes, 3 bajo, 4 todo
+    {
+        auto& r = juce::Random::getSystemRandom();
+        Settings s = proc.settings;
+        if (what == 1 || what == 4) s.melSeed = r.nextInt (1000000);
+        if (what == 2 || what == 4) s.prog = (s.prog + 1 + r.nextInt (3)) % 4;
+        if (what == 3 || what == 4) s.bassSeed = 1 + r.nextInt (1000000);
+        proc.apply (s); show();
+    }
+
+    void timerCallback() override // Auto: melodía nueva cada 2 vueltas
+    {
+        const int block = proc.loops / 2;
+        if (autoBtn.getToggleState() && block != lastBlock) change (1);
+        lastBlock = block;
     }
 
     void show()
@@ -264,6 +322,7 @@ private:
         key.setSelectedId (s.key + 1, juce::dontSendNotification);   scale.setSelectedId (s.scale + 1, juce::dontSendNotification);
         genre.setSelectedId (s.genre + 1, juce::dontSendNotification); sig.setSelectedId (s.sig + 1, juce::dontSendNotification);
         bars.setSelectedId (s.bars, juce::dontSendNotification);
+        mood.setSelectedId (s.mood + 1, juce::dontSendNotification);
 
         const auto& g = GENRES[(size_t) s.genre];
         const auto& sc = SCALES[(size_t) s.scale];
@@ -274,7 +333,9 @@ private:
         juce::String t = "NOTAS: ";
         for (int st : sc.steps) t << n (s.key + st) << " ";
         t << U ("\n\nPROGRESIÓN SUGERIDA: ");
-        for (int d : g.prog) t << chordName (s, d) << "  ";
+        for (int i = 0; i < 4; ++i) t << chordName (s, progression (s)[i]) << "  ";
+        t << "\nForma " << FORMS[proc.form] << ", contorno " << CONTOURS[proc.contour];
+        t << "\n\nTIP PRO: " << U (PRO[s.genre]) << "\n" << U (THEORY[s.melSeed & 3]);
         t << U ("\n\nACORDES DIATÓNICOS: ");
         for (int d = 0; d < 7; ++d) t << chordName (s, d) << " ";
         t << U ("\n\nCOMPATIBILIDAD (Camelot ") << camelot (parent, sc.minor ? "A" : "B") << ")\n"
@@ -288,7 +349,9 @@ private:
     }
 
     HexProcessor& proc;
-    juce::ComboBox key, scale, genre, sig, bars;
+    juce::ComboBox key, scale, genre, sig, bars, mood;
+    juce::ToggleButton autoBtn;
+    int progIndex = -1, lastBlock = 0;
     juce::TextButton gen, play, save;
     DragButton drag[4];
     juce::TextEditor info;

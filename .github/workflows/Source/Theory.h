@@ -38,7 +38,24 @@ static const std::vector<Genre> GENRES = {
     { "Bossa nova",130, 0, 0,  {0,1,4,0}, "x--x--x---x--x--", "x-----x-x-----x-", "Anticipa el siguiente acorde.", false },
     { "Vals",       90, 1, 0,  {0,3,4,0}, "x---x-x-x---",     "x-----------",     "Acento en el tiempo 1.", false } };
 
-struct Settings { int key = 9, scale = 5, genre = 0, sig = 0, bars = 4, seed = 1; };
+struct Mood { const char* name; int scale, prog[3][4], density, leap, octave, vel; };
+static const std::vector<Mood> MOODS = { // densidad -1/0/1, salto %, octava
+    { "Oscuro",      2, {{0,1,0,1},{0,5,1,0},{0,3,1,0}}, -1, 15, -12, 96 },
+    { "Melancólico", 5, {{0,5,2,6},{0,3,5,4},{5,6,0,0}}, -1, 25,   0, 88 },
+    { "Sensual",     1, {{0,3,0,3},{1,4,0,0},{3,2,1,0}},  0, 20,   0, 84 },
+    { "Energético",  7, {{0,0,5,4},{0,5,3,4},{0,3,4,0}},  1, 30,   0, 108 },
+    { "Eufórico",    0, {{0,4,5,3},{3,4,5,0},{0,3,4,3}},  1, 40,  12, 106 },
+    { "Romántico",   0, {{0,5,3,4},{3,4,2,5},{1,4,0,5}},  0, 30,   0, 90 },
+    { "Misterioso",  9, {{0,1,0,6},{0,1,6,0},{0,3,1,0}}, -1, 35,   0, 86 },
+    { "Chill",       3, {{0,1,0,1},{3,2,1,0},{0,5,1,4}},  0, 15,   0, 76 } };
+
+struct Settings { int key = 9, scale = 5, genre = 0, sig = 0, bars = 4, mood = 1, prog = 0, melSeed = 1, bassSeed = 0; };
+inline const int* progression (const Settings& s)
+{
+    return s.prog == 0 ? GENRES[(size_t) s.genre].prog : MOODS[(size_t) s.mood].prog[s.prog - 1];
+}
+static const char* const FORMS[5]    = { "AABA", "ABAB", "AAAB", "AABC", "ABAC" };
+static const char* const CONTOURS[4] = { "arco", "descendente", "ascendente", "ola" };
 
 inline double loopLength (const Settings& s) { return s.bars * SIGS[s.sig].num * 4.0 / SIGS[s.sig].den; }
 
@@ -60,18 +77,41 @@ inline juce::String chordName (const Settings& s, int d)
     return juce::String (NOTE[(s.key + r) % 12]) + (third == 4 ? (fifth == 8 ? "+" : "") : (fifth == 6 ? "dim" : "m"));
 }
 
-inline std::vector<Note> generate (const Settings& s)
+// quita o agrega ataques sin tocar el primero
+inline juce::String mutate (juce::String p, juce::Random& r, int density)
 {
-    std::vector<Note> out;
-    juce::Random rng (s.seed);
+    juce::String out;
+    for (int i = 0; i < p.length(); ++i)
+    {
+        auto c = p[i];
+        const int roll = r.nextInt (100);
+        if (i > 0 && c == 'x' && (i % 4) != 0 && roll < (density < 0 ? 45 : 15)) c = '.';
+        else if (c == '.' && (i % 2) == 0 && roll < (density > 0 ? 45 : 10)) c = 'x';
+        out += juce::String::charToString (c);
+    }
+    return out;
+}
+
+struct Idea { std::vector<Note> notes; int form, contour; };
+
+inline Idea generate (const Settings& s)
+{
+    juce::Random rng (s.melSeed), low (s.bassSeed * 7919 + 77);
     const auto& g = GENRES[(size_t) s.genre];
+    const auto& m = MOODS[(size_t) s.mood];
     const auto& mel = SCALES[(size_t) s.scale].steps;
     const auto& har = chordScale (s);
     const int size = (int) mel.size(), steps = SIGS[s.sig].num * 16 / SIGS[s.sig].den;
-    const juce::String mp (g.melody), bp (g.bass);
     const double barLen = steps * 0.25;
-    int degree = size; // empieza en la tónica
-    std::vector<int> motif;
+    Idea idea { {}, rng.nextInt (5), rng.nextInt (4) };
+    static const int CURVE[4][4] = { {0,2,4,0}, {4,2,1,0}, {0,1,3,4}, {0,3,0,3} };
+
+    const juce::String bp = s.bassSeed == 0 ? juce::String (g.bass) : mutate (g.bass, low, 0);
+    juce::String rhythm[3];
+    rhythm[0] = mutate (g.melody, rng, m.density);
+    rhythm[1] = mutate (g.melody, rng, m.density);
+    rhythm[2] = mutate (rhythm[1], rng, m.density);
+    std::vector<int> motif[3];
 
     auto time = [&] (int bar, int i) { return bar * barLen + i * 0.25 + (g.swing && (i % 4) == 2 ? 0.08 : 0.0); };
     auto duration = [&] (const juce::String& p, int i) {
@@ -80,34 +120,43 @@ inline std::vector<Note> generate (const Settings& s)
         return n * 0.25 * 0.95;
     };
 
+    int degree = size;
     for (int bar = 0; bar < s.bars; ++bar)
     {
-        const int chord = g.prog[bar % 4];
+        const int chord = progression (s)[bar % 4];
         const int root = degreePitch (har, chord);
         const int tones[3] = { root % 12, degreePitch (har, chord + 2) % 12, degreePitch (har, chord + 4) % 12 };
 
         for (int t = 0; t < 3; ++t)
-            out.push_back ({ 2, 48 + s.key + degreePitch (har, chord + 2 * t), 70, bar * barLen, barLen * 0.98 });
+            idea.notes.push_back ({ 2, 48 + s.key + degreePitch (har, chord + 2 * t), 70, bar * barLen, barLen * 0.98 });
 
+        const int letter = FORMS[idea.form][bar % 4] - 'A';
+        const auto& mp = rhythm[letter];
+        const bool climax = (bar % 4) == 2, ending = bar == s.bars - 1;
+        const int target = size + CURVE[idea.contour][bar % 4];
         int hit = 0;
+
         for (int i = 0; i < steps; ++i)
         {
             if (bp[i % bp.length()] == 'x')
-                out.push_back ({ 3, 36 + s.key + root % 12, 100, time (bar, i), duration (bp, i) });
-
+            {
+                const bool jump = s.bassSeed != 0 && i > 0 && low.nextInt (4) == 0;
+                idea.notes.push_back ({ 3, 36 + s.key + root % 12 + (jump ? 12 : 0), 100, time (bar, i), duration (bp, i) });
+            }
             if (mp[i % mp.length()] != 'x') continue;
 
             const bool strong = (i % 4) == 0;
-            const bool repeat = (bar % 4) == 2 && hit < (int) motif.size(); // forma A A' A B
-            if (repeat) degree = motif[(size_t) hit];
+            if (hit < (int) motif[letter].size() && ! ending)
+                degree = motif[letter][(size_t) hit] + (climax ? 2 : 0);
             else
             {
-                const int r = rng.nextInt (10);
-                degree += r < 4 ? 1 : r < 8 ? -1 : r == 8 ? 2 : -2;
+                const int up = degree < target ? 65 : 35;
+                const int stride = rng.nextInt (100) < m.leap ? 2 + rng.nextInt (2) : 1;
+                degree += rng.nextInt (100) < up ? stride : -stride;
             }
             degree = juce::jlimit (size / 2, size * 2, degree);
 
-            if (strong) // nota del acorde más cercana en tiempo fuerte
+            if (strong)
                 for (int off : { 0, 1, -1, 2, -2, 3, -3 })
                 {
                     if (degree + off < 0) continue;
@@ -115,13 +164,13 @@ inline std::vector<Note> generate (const Settings& s)
                     if (pc == tones[0] || pc == tones[1] || pc == tones[2]) { degree += off; break; }
                 }
 
-            if (bar % 4 == 0) motif.push_back (degree);
+            if (hit >= (int) motif[letter].size()) motif[letter].push_back (degree);
             ++hit;
-            out.push_back ({ 1, 60 + s.key + degreePitch (mel, degree), strong ? 108 : 84 + rng.nextInt (10),
-                             time (bar, i), duration (mp, i) });
+            idea.notes.push_back ({ 1, 60 + m.octave + s.key + degreePitch (mel, degree),
+                                    juce::jlimit (1, 127, m.vel + (strong ? 10 : -rng.nextInt (10))), time (bar, i), duration (mp, i) });
         }
     }
-    for (auto it = out.rbegin(); it != out.rend(); ++it) // cierre en la tónica
-        if (it->channel == 1) { it->pitch = 60 + s.key + (it->pitch > 66 + s.key ? 12 : 0); break; }
-    return out;
+    for (auto it = idea.notes.rbegin(); it != idea.notes.rend(); ++it)
+        if (it->channel == 1) { it->pitch = 60 + m.octave + s.key + (it->pitch > 66 + m.octave + s.key ? 12 : 0); break; }
+    return idea;
 }
