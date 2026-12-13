@@ -5,7 +5,12 @@ jobs:
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
-      - run: cmake -B build
+      - name: Configurar
+        shell: bash
+        run: |
+          DIR=$(dirname "$(find . -name CMakeLists.txt | head -n 1)")
+          echo "Proyecto en: $DIR"
+          cmake -S "$DIR" -B build
       - run: cmake --build build --config Release
       - uses: actions/upload-artifact@v4
         with:
