@@ -36,7 +36,14 @@ static const std::vector<Genre> GENRES = {
     { "Rock",      120, 0, 4,  {0,6,3,0}, "x-x-x-x-x---x-x-", "x.x.x.x.x.x.x.x.", "Pentatónica sobre riff repetido.", false },
     { "Jazz",      120, 0, 1,  {1,4,0,0}, "x.x.x.x.x.x.x-..", "x---x---x---x---", "Aterriza en 3ras y 7mas.", true },
     { "Bossa nova",130, 0, 0,  {0,1,4,0}, "x--x--x---x--x--", "x-----x-x-----x-", "Anticipa el siguiente acorde.", false },
-    { "Vals",       90, 1, 0,  {0,3,4,0}, "x---x-x-x---",     "x-----------",     "Acento en el tiempo 1.", false } };
+    { "Vals",       90, 1, 0,  {0,3,4,0}, "x---x-x-x---",     "x-----------",     "Acento en el tiempo 1.", false },
+    { "Synthwave",     100, 0, 5, {0,5,2,6}, "x--.x-x-x---..x.", "x.x.x.x.x.x.x.x.", "", false },
+    { "Synth pop",     116, 0, 0, {0,4,5,3}, "x.x.x--.x.x.x---", "x.x.x.x.x.x.x.x.", "", false },
+    { "EDM",           128, 0, 5, {0,5,2,6}, "x..x..x.x..x..x.", "..x...x...x...x.", "", false },
+    { "Melodic house", 123, 0, 5, {0,6,5,6}, "x..x..x..x..x.x.", "..x-..x-..x-..x-", "", false },
+    { "Urban pop",     100, 0, 5, {0,5,2,6}, "x.x..x-.x.x..x--", "x-....x-x-....x-", "", false },
+    { "Tech house",    127, 0, 1, {0,0,0,3}, "..x..x....x..x..", "..x..x.x..x..x.x", "", false },
+    { "Bass / Dubstep",140, 0, 2, {0,0,1,0}, "x..x..x.x---..x.", "x-----..x-x-....", "", false } };
 
 struct Mood { const char* name; int scale, prog[3][4], density, leap, octave, vel; };
 static const std::vector<Mood> MOODS = { // densidad -1/0/1, salto %, octava
@@ -49,11 +56,18 @@ static const std::vector<Mood> MOODS = { // densidad -1/0/1, salto %, octava
     { "Misterioso",  9, {{0,1,0,6},{0,1,6,0},{0,3,1,0}}, -1, 35,   0, 86 },
     { "Chill",       3, {{0,1,0,1},{3,2,1,0},{0,5,1,4}},  0, 15,   0, 76 } };
 
-struct Settings { int key = 9, scale = 5, genre = 0, sig = 0, bars = 4, mood = 1, prog = 0, melSeed = 1, bassSeed = 0; };
+struct Settings { int key = 9, scale = 5, genre = 0, sig = 0, bars = 4, mood = 1, prog = 0, melSeed = 1, bassSeed = 0,
+    melType = 0, chords = 0, voicing = 0, bassType = 0, energy = 0, lift = 0; };
 inline const int* progression (const Settings& s)
 {
-    return s.prog == 0 ? GENRES[(size_t) s.genre].prog : MOODS[(size_t) s.mood].prog[s.prog - 1];
+    static const int POOL[2][3][4] = { { {0,4,5,3}, {0,5,3,4}, {0,3,4,3} }, { {0,5,2,6}, {0,3,5,4}, {0,6,5,6} } };
+    const auto& g = GENRES[(size_t) s.genre];
+    const auto& m = MOODS[(size_t) s.mood];
+    if (s.prog == 0) return g.prog;
+    const bool minor = SCALES[(size_t) g.scale].minor; // el ánimo solo manda si es compatible con el género
+    return SCALES[(size_t) m.scale].minor == minor ? m.prog[s.prog - 1] : POOL[minor ? 1 : 0][s.prog - 1];
 }
+inline int chordAt (const Settings& s, int bar) { return progression (s)[(bar % 4) % (s.chords == 0 ? 4 : s.chords)]; }
 static const char* const FORMS[5]    = { "AABA", "ABAB", "AAAB", "AABC", "ABAC" };
 static const char* const CONTOURS[4] = { "arco", "descendente", "ascendente", "ola" };
 
@@ -106,12 +120,18 @@ inline Idea generate (const Settings& s)
     Idea idea { {}, rng.nextInt (5), rng.nextInt (4) };
     static const int CURVE[4][4] = { {0,2,4,0}, {4,2,1,0}, {0,1,3,4}, {0,3,0,3} };
 
-    const juce::String bp = s.bassSeed == 0 ? juce::String (g.bass) : mutate (g.bass, low, 0);
+    static const char* const BASS[] = { "", "x-------x---x---", "x.x.x.x.x.x.x.x.", "x..x..x.x..x..x.", "..x...x...x...x.", "x---x---x---x---" };
+    static const char* const SHAPE[] = { "x..x..x...x.x...", "x-------x---x---", "x.x.x.x.x.x.x.x." };
+    const juce::String base (s.bassType == 0 ? g.bass : BASS[s.bassType]);
+    const juce::String bp = s.bassSeed == 0 ? base : mutate (base, low, 0);
+    const int density = m.density + s.energy, octave = juce::jlimit (-12, 12, m.octave + 12 * s.lift);
     juce::String rhythm[3];
-    rhythm[0] = mutate (g.melody, rng, m.density);
-    rhythm[1] = mutate (g.melody, rng, m.density);
-    rhythm[2] = mutate (rhythm[1], rng, m.density);
+    rhythm[0] = mutate (g.melody, rng, density);
+    rhythm[1] = mutate (g.melody, rng, density);
+    rhythm[2] = mutate (rhythm[1], rng, density);
     std::vector<int> motif[3];
+    if (s.melType >= 5) for (auto& p : rhythm) p = SHAPE[s.melType - 5];
+    if (s.melType >= 1 && s.melType <= 4) { static const int C[] = { 2, 1, 0, 3 }; idea.contour = C[s.melType - 1]; }
 
     auto time = [&] (int bar, int i) { return bar * barLen + i * 0.25 + (g.swing && (i % 4) == 2 ? 0.08 : 0.0); };
     auto duration = [&] (const juce::String& p, int i) {
@@ -123,30 +143,41 @@ inline Idea generate (const Settings& s)
     int degree = size;
     for (int bar = 0; bar < s.bars; ++bar)
     {
-        const int chord = progression (s)[bar % 4];
+        const int chord = chordAt (s, bar);
         const int root = degreePitch (har, chord);
         const int tones[3] = { root % 12, degreePitch (har, chord + 2) % 12, degreePitch (har, chord + 4) % 12 };
 
         for (int t = 0; t < 3; ++t)
-            idea.notes.push_back ({ 2, 48 + s.key + degreePitch (har, chord + 2 * t), 70, bar * barLen, barLen * 0.98 });
+            idea.notes.push_back ({ 2, 48 + s.key + degreePitch (har, chord + 2 * t) + (s.voicing == 2 && t == 1 ? 12 : 0), 70, bar * barLen, barLen * 0.98 });
+        if (s.voicing == 1)
+            idea.notes.push_back ({ 2, 48 + s.key + degreePitch (har, chord + 6), 64, bar * barLen, barLen * 0.98 });
 
         const int letter = FORMS[idea.form][bar % 4] - 'A';
         const auto& mp = rhythm[letter];
         const bool climax = (bar % 4) == 2, ending = bar == s.bars - 1;
         const int target = size + CURVE[idea.contour][bar % 4];
-        int hit = 0;
+        int hit = 0, low_hit = 0;
 
         for (int i = 0; i < steps; ++i)
         {
             if (bp[i % bp.length()] == 'x')
             {
                 const bool jump = s.bassSeed != 0 && i > 0 && low.nextInt (4) == 0;
-                idea.notes.push_back ({ 3, 36 + s.key + root % 12 + (jump ? 12 : 0), 100, time (bar, i), duration (bp, i) });
+                const int walk = s.bassType == 5 ? (tones[low_hit % 3] - root % 12 + 12) % 12 : 0;
+                const int oct = s.bassType == 2 && (low_hit % 2) == 1 ? 12 : 0;
+                ++low_hit;
+                idea.notes.push_back ({ 3, 36 + s.key + root % 12 + walk + oct + (jump ? 12 : 0), 100, time (bar, i), duration (bp, i) });
             }
             if (mp[i % mp.length()] != 'x') continue;
 
             const bool strong = (i % 4) == 0;
-            if (hit < (int) motif[letter].size() && ! ending)
+            if (s.melType == 1 || s.melType == 2)
+            {
+                float done = (bar * steps + i) / (float) (s.bars * steps);
+                if (s.melType == 2) done = 1.0f - done;
+                degree = size / 2 + juce::roundToInt (done * 1.4f * (float) size) + rng.nextInt (2);
+            }
+            else if (hit < (int) motif[letter].size() && ! ending)
                 degree = motif[letter][(size_t) hit] + (climax ? 2 : 0);
             else
             {
@@ -156,7 +187,7 @@ inline Idea generate (const Settings& s)
             }
             degree = juce::jlimit (size / 2, size * 2, degree);
 
-            if (strong)
+            if (strong && s.melType != 7)
                 for (int off : { 0, 1, -1, 2, -2, 3, -3 })
                 {
                     if (degree + off < 0) continue;
@@ -166,11 +197,12 @@ inline Idea generate (const Settings& s)
 
             if (hit >= (int) motif[letter].size()) motif[letter].push_back (degree);
             ++hit;
-            idea.notes.push_back ({ 1, 60 + m.octave + s.key + degreePitch (mel, degree),
+            const int pitch = s.melType == 7 ? tones[(hit - 1) % 3] : degreePitch (mel, degree);
+            idea.notes.push_back ({ 1, 60 + octave + s.key + pitch,
                                     juce::jlimit (1, 127, m.vel + (strong ? 10 : -rng.nextInt (10))), time (bar, i), duration (mp, i) });
         }
     }
     for (auto it = idea.notes.rbegin(); it != idea.notes.rend(); ++it)
-        if (it->channel == 1) { it->pitch = 60 + m.octave + s.key + (it->pitch > 66 + m.octave + s.key ? 12 : 0); break; }
+        if (it->channel == 1) { it->pitch = 60 + octave + s.key + (it->pitch > 66 + octave + s.key ? 12 : 0); break; }
     return idea;
 }
