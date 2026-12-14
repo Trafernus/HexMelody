@@ -5,7 +5,7 @@ include(FetchContent)
 FetchContent_Declare(juce GIT_REPOSITORY https://github.com/juce-framework/JUCE.git GIT_TAG 8.0.4)
 FetchContent_MakeAvailable(juce)
 juce_add_plugin(HexMelody
-    PRODUCT_NAME "HEX Melody" COMPANY_NAME "Haunted House Music"
+    PRODUCT_NAME "Ghost Melodys" PLUGIN_NAME "Ghost Melody's" COMPANY_NAME "DJAMP"
     PLUGIN_MANUFACTURER_CODE Hhmu PLUGIN_CODE Hxml FORMATS VST3 Standalone
     IS_SYNTH TRUE NEEDS_MIDI_INPUT TRUE NEEDS_MIDI_OUTPUT TRUE)
 target_sources(HexMelody PRIVATE Source/Plugin.cpp)

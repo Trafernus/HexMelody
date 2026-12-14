@@ -23,14 +23,3 @@ static const char* const GUIDE[] = {
  "Gm, Am | 125-130|Stab o voz cortada|Stabs cortos|Bajo FM percutivo|Saturación, sidechain, filtro automatizado",
  "Fm, F#m | 140-150|Wavetable con LFO al filtro|Pad oscuro|Sub más growl medio|Distorsión, OTT, sub en mono" };
 
-// Referencias: {género (-1 = sin perfil), artistas}
-struct Ref { int genre; const char* names; };
-static const Ref REFS[] = {
- {16,"Avicii|Tiësto|David Guetta|Dimitri Vegas & Like Mike|Martin Garrix|Calvin Harris"},
- {15,"The Chainsmokers"}, {6,"Daft Punk"}, {19,"John Summit|Mochakk|Odd Mob"}, {20,"Skrillex|Knock2|Crankdat|Ninajirachi"},
- {0,"Daddy Yankee|Don Omar|Ivy Queen|Tego Calderón|Vico C|Wisin & Yandel|Wisin|Yandel|Nicky Jam|J Balvin|Feid|Ozuna|Mora|Jhayco|Sech|Lenny Tavárez|J Alvarez|Alexis & Fido|Gotay|Alejo"},
- {2,"Jowell & Randy|De La Ghetto|Darell|Brytiago|Amenazzy|Ovi"},
- {3,"Bad Bunny|Anuel AA|Arcángel|Eladio Carrión|Bryant Myers|Myke Towers|Pablo Chill-E|Yovngchimi|Darkiel|Dei V|Lit Killah"},
- {1,"Totoy El Frio"}, {9,"Rels B"},
- {18,"Karol G|Rauw Alejandro|Maluma|Blessd|Bizarrap|Tiago PZK|Natti Natasha|Kevin Roldán|Boza|Lyanno|Juan Duque|Pailita|Joyce Santana|Farruko|Fariana|Keityn|Shakira|Manuel Turizo|Sebastián Yatra|Camilo|Becky G|María Becerra|CNCO|Piso 21|Chyno Miranda|Gente de Zona|Prince Royce|Carlos Vives|Luis Fonsi|Alejandro Sanz|Reik|Aitana|Gusttavo Lima"},
- {-1,"Sam Clayton|IWARO|ALOU Productions|Milo Mae|Robi|Dekko|Jotaerre|Ainara|Lil Catra|Luzardo|Leo Bash|Kevin Calderón|Rey Cruz|Ufell|Dj Pacman"} };
