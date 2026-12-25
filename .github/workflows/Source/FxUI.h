@@ -72,21 +72,46 @@ public:
             addAndMakeVisible (btn[i]);
         }
         for (auto& s : SOUNDS) type.addItem (s.name, type.getNumItems() + 1);
-        type.setSelectedId (3, juce::dontSendNotification);
+        type.setSelectedId (3, juce::dontSendNotification); type.setTitle ("Tipo de sonido");
         type.onChange = [this] { show(); };
-        text.setMultiLine (true); text.setReadOnly (true);
-        addAndMakeVisible (type); addAndMakeVisible (text);
+        addAndMakeVisible (type);
         show();
     }
     void resized() override
     {
         auto r = getLocalBounds();
-        auto row = r.removeFromTop (32);
-        const int w = row.getWidth() / 5;
-        btn[0].setBounds (row.removeFromLeft (w).reduced (2));
-        type.setBounds (row.removeFromLeft (w).reduced (2));
-        for (int i = 1; i < 4; ++i) btn[i].setBounds (row.removeFromLeft (w).reduced (2));
-        text.setBounds (r.withTrimmedTop (8));
+        auto row = r.removeFromTop (34);
+        btn[0].setBounds (row.removeFromLeft (190)); row.removeFromLeft (8); type.setBounds (row);
+        row = r.removeFromBottom (34);
+        const int w = (row.getWidth() - 16) / 3;
+        for (int i = 1; i < 4; ++i) { btn[i].setBounds (row.removeFromLeft (w)); row.removeFromLeft (8); }
+        body = r.reduced (0, 14);
+    }
+    void paint (juce::Graphics& g) override
+    {
+        auto r = body;
+        g.setColour (brand::colour::text); g.setFont (brand::titleFont (16));
+        g.drawText ("Cadena para " + U (SOUNDS[type.getSelectedId() - 1].name), r.removeFromTop (26), juce::Justification::centredLeft, false);
+        g.setColour (note.isEmpty() ? brand::colour::muted : brand::colour::ice); g.setFont (brand::bodyFont (13));
+        g.drawFittedText (note.isNotEmpty() ? note : scanned ? juce::String (installed.size()) + " plugins VST3 encontrados, clasificados por su nombre"
+                                                             : juce::String ("Pulsa Analizar mis plugins para usar los tuyos"),
+                          r.removeFromTop (36), juce::Justification::topLeft, 2);
+        int step = 1;
+        for (auto& s : steps) // el orden importa: es una cadena
+        {
+            auto row = r.removeFromTop (78);
+            brand::drawPanel (g, row.withTrimmedBottom (8).toFloat(), brand::colour::control);
+            row = row.withTrimmedBottom (8).reduced (14, 10);
+            g.setColour (brand::colour::ice); g.setFont (brand::titleFont (20));
+            g.drawText (juce::String (step++), row.removeFromLeft (28), juce::Justification::centredLeft, false);
+            auto top = row.removeFromTop (26);
+            g.setColour (brand::colour::text); g.setFont (brand::titleFont (14));
+            g.drawText (s[0], top.removeFromLeft (110), juce::Justification::centredLeft, false);
+            g.setColour (brand::colour::copper); g.setFont (brand::bodyFont (13));
+            g.drawText (s[1], top, juce::Justification::centredRight, true);
+            g.setColour (brand::colour::soft);
+            g.drawText (s[2], row, juce::Justification::centredLeft, true);
+        }
     }
 private:
     void press (int i)
@@ -98,7 +123,7 @@ private:
         }
         if (i == 1) { scan(); show(); }
         if (i == 2 && onMelody) onMelody (SOUNDS[type.getSelectedId() - 1]);
-        if (i == 3) juce::SystemClipboard::copyTextToClipboard (text.getText());
+        if (i == 3) juce::SystemClipboard::copyTextToClipboard (text);
     }
     void timerCallback() override
     {
@@ -127,8 +152,9 @@ private:
         installed.sort (true);
         scanned = true;
     }
-    void show (const juce::String& note = {})
+    void show (const juce::String& message = {})
     {
+        note = message; steps.clear();
         const auto& s = SOUNDS[type.getSelectedId() - 1];
         juce::String t;
         if (note.isNotEmpty()) t << note << "\n\n";
@@ -142,17 +168,22 @@ private:
                 for (auto& word : juce::StringArray::fromTokens (c.words, ",", ""))
                     if ((" " + name + " ").containsIgnoreCase (word)) { mine.addIfNotAlreadyThere (name); break; }
             mine.removeRange (3, mine.size());
-            t << step++ << ". " << U (c.name) << ": " << (mine.isEmpty() ? juce::String (c.stock) + " (de Ableton)" : mine.joinIntoString (" / "))
-              << "\n     " << item.fromFirstOccurrenceOf (":", false, false) << "\n";
+            const auto tools = mine.isEmpty() ? juce::String (c.stock) + " (de Ableton)" : mine.joinIntoString (" / ");
+            const auto setting = item.fromFirstOccurrenceOf (":", false, false);
+            t << step++ << ". " << U (c.name) << ": " << tools << "\n     " << setting << "\n";
+            steps.push_back ({ U (c.name), tools, setting });
         }
         t << "\n" << (scanned ? juce::String (installed.size()) + " plugins VST3 encontrados. Se clasifican por su nombre."
                               : juce::String ("Pulsa \"Analizar mis plugins\" para usar los tuyos."));
-        text.setText (t);
+        text = t; // lo que copia Copiar cadena
+        repaint();
     }
     HexProcessor& proc;
-    juce::TextButton btn[4];
+    brand::Button btn[4] { brand::Button::filled, brand::Button::filled, brand::Button::filled, brand::Button::filled };
     juce::ComboBox type;
-    juce::TextEditor text;
+    juce::String text, note;
+    std::vector<std::array<juce::String, 3>> steps;
+    juce::Rectangle<int> body;
     juce::StringArray installed;
     bool scanned = false;
 };

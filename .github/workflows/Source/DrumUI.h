@@ -3,47 +3,45 @@ class DrumView : public juce::Component, private juce::Timer
 public:
     explicit DrumView (HexProcessor& p) : proc (p)
     {
-        static const char* const NAMES[] = { "Activar", "Variar", "Base del género", "Me gusta", "No me gusta" };
-        for (int i = 0; i < 5; ++i)
-        {
-            btn[i].setButtonText (U (NAMES[i]));
-            btn[i].onClick = [this, i] { press (i); };
-            addAndMakeVisible (btn[i]);
-        }
-        drag.setButtonText (U ("Arrastrar batería"));
+        on.setButtonText (U ("Batería")); on.onClick = [this] { press (0); };
+        on.setMouseClickGrabsKeyboardFocus (false);
+        addAndMakeVisible (on);
+        btn[0].setButtonText ("Variar"); btn[1].setButtonText (U ("Base del género"));
+        btn[2].setup (brand::icon::heart, U ("Me gusta este ritmo")); btn[3].setup (brand::icon::cross, U ("No me gusta este ritmo"));
+        for (int i = 0; i < 4; ++i) { btn[i].onClick = [this, i] { press (i + 1); }; addAndMakeVisible (btn[i]); }
+        drag.setIcon (brand::icon::grip); drag.setButtonText (U ("Arrastrar batería"));
         drag.make = [this] { return drumMidi (proc.drum, proc.bpm); };
         addAndMakeVisible (drag);
         startTimerHz (30);
     }
+    std::function<void (const juce::String&)> onStatus;
     void resized() override
     {
-        auto row = getLocalBounds().removeFromTop (32);
-        const int w = row.getWidth() / 6;
-        for (auto& b : btn) b.setBounds (row.removeFromLeft (w).reduced (2));
-        drag.setBounds (row.reduced (2));
+        auto row = getLocalBounds().removeFromBottom (28);
+        on.setBounds (row.removeFromLeft (92)); row.removeFromLeft (10);
+        for (int i = 0; i < 4; ++i) btn[i].setBounds (row.removeFromLeft (i < 2 ? btn[i].idealWidth() + 4 : 32));
+        drag.setBounds (row.removeFromRight (drag.idealWidth() + 14));
     }
     void paint (juce::Graphics& g) override
     {
         const auto a = grid();
-        Theme::plate (g, a.withTrimmedLeft (-100).expanded (0, 6), juce::Colour (0xff181a20));
         const int n = proc.drum.steps * 2;
         const float w = a.getWidth() / n, h = a.getHeight() / 6;
+        g.setFont (brand::bodyFont (11)); g.setColour (brand::colour::muted);
+        for (int bar = 0; bar < 2; ++bar) g.drawText (juce::String (bar + 1), juce::Rectangle<float> (a.getX() + bar * a.getWidth() / 2 + 2, 0, 20, 18), juce::Justification::centredLeft, false);
         for (int r = 0; r < 6; ++r)
         {
-            g.setColour (juce::Colour (0xffd9d5cb)); g.setFont (13.0f);
-            g.drawText (U (DRUM_NAMES[r]), juce::Rectangle<float> (a.getX() - 94, a.getY() + r * h, 90, h), juce::Justification::centredLeft);
+            g.setColour (brand::colour::steel); g.setFont (brand::bodyFont (13));
+            g.drawText (U (DRUM_NAMES[r]), juce::Rectangle<float> (0, a.getY() + r * h, a.getX() - 4, h), juce::Justification::centredLeft, false);
             for (int i = 0; i < n; ++i)
             {
-                const juce::Rectangle<float> cell (a.getX() + i * w, a.getY() + r * h, w, h);
-                auto c = proc.drum.get (r, i) ? Theme::part (r == 0 ? 1 : r < 3 ? 4 : r < 5 ? 2 : 3)
-                                              : juce::Colour ((i / 4) % 2 == 0 ? 0xff2c2f38u : 0xff23262eu);
-                if (i == proc.drumStep) c = c.brighter (0.4f);
-                g.setColour (c); g.fillRoundedRectangle (cell.reduced (1.5f, 4.0f), 3.0f);
+                const auto cell = juce::Rectangle<float> (a.getX() + i * w, a.getY() + r * h, w, h).reduced (1.2f, 6.0f);
+                auto c = proc.drum.get (r, i) ? partColour (r == 0 ? 1 : r < 3 ? 2 : r < 5 ? 4 : 3)
+                                              : juce::Colour ((i / 4) % 2 == 0 ? 0xff182c46u : 0xff101f33u);
+                if (! proc.drum.on) c = c.withMultipliedAlpha (0.6f);
+                g.setColour (i == proc.drumStep ? c.brighter (0.4f) : c); g.fillRoundedRectangle (cell, 2.0f);
             }
         }
-        g.setColour (Theme::part (1)); g.fillRect (a.getX() + a.getWidth() / 2 - 1, a.getY(), 2.0f, a.getHeight());
-        g.setColour (juce::Colours::grey); g.setFont (12.0f);
-        g.drawText (status, getLocalBounds().removeFromBottom (18), juce::Justification::centredRight);
     }
     void mouseDown (const juce::MouseEvent& e) override
     {
@@ -55,21 +53,21 @@ public:
         repaint();
     }
 private:
-    juce::Rectangle<float> grid() const { return getLocalBounds().toFloat().withTrimmedLeft (100).withTrimmedTop (44).withTrimmedBottom (26).withTrimmedRight (6); }
+    juce::Rectangle<float> grid() const { return getLocalBounds().toFloat().withTrimmedLeft (84).withTrimmedTop (20).withTrimmedBottom (36); }
     void press (int i)
     {
         if (i == 0) proc.editDrums ([] (DrumState& d) { d.on = ! d.on; });
         if (i == 1) proc.editDrums ([] (DrumState& d) { DrumTaste::vary (d); });
         if (i == 2) proc.editDrums ([] (DrumState& d) { d.load (d.genre, d.sig); });
-        if (i >= 3) status = DrumTaste::vote (proc.drum, i == 3 ? 1 : -1) ? U ("Voto guardado: Variar lo tendrá en cuenta") : juce::String ("No se pudo guardar");
+        if (i >= 3) if (onStatus) onStatus (DrumTaste::vote (proc.drum, i == 3 ? 1 : -1) ? U ("Voto guardado: Variar lo tendrá en cuenta") : juce::String ("No se pudo guardar"));
     }
     void timerCallback() override
     {
-        btn[0].setToggleState (proc.drum.on, juce::dontSendNotification);
+        on.setToggleState (proc.drum.on, juce::dontSendNotification);
         repaint();
     }
     HexProcessor& proc;
-    juce::TextButton btn[5];
-    DragButton drag;
-    juce::String status { U ("Activar para oírla · clic en una casilla para editar · canal MIDI 10") };
+    juce::ToggleButton on;
+    brand::Button btn[4] { brand::Button::quiet, brand::Button::quiet, brand::Button::quiet, brand::Button::quiet };
+    DragButton drag { brand::Button::quiet };
 };

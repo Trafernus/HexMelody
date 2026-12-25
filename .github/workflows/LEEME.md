@@ -1,15 +1,27 @@
-# HEX Melody (VST3)
+# Ghost Melodys (VST3)
 ## Compilar en Windows
 Requiere Visual Studio 2022 (C++ escritorio), CMake y Git.
 
     cmake -B build
     cmake --build build --config Release
 
-Copia `build/HexMelody_artefacts/Release/VST3/HEX Melody.vst3` a `C:\Program Files\Common Files\VST3`.
+Copia `build/HexMelody_artefacts/Release/VST3/Ghost Melodys.vst3` a `C:\Program Files\Common Files\VST3`.
 
 Sin instalar nada: sube esta carpeta a un repo de GitHub, abre Actions y descarga el artefacto.
 
 ## Uso
-1. Elige género y tonalidad (o haz clic en el círculo de quintas).
-2. "Nueva idea" y "Escuchar / Parar" (o dale play al DAW).
-3. Arrastra el MIDI a la pista de tu synth.
+1. Elige un preset, o género, ánimo y tonalidad (clic en el círculo de quintas).
+2. **Generar** crea una idea nueva; la flecha circular de cada tarjeta cambia solo esa parte.
+3. Clic en una tarjeta para editar esa parte en el piano roll.
+4. Arrastra los puntos de una tarjeta, o "Arrastrar todo al DAW", a tu pista.
+
+Escala, compás, sección, patrón, artista de referencia, Auto y guardar .mid están en Ajustes (arriba a la derecha).
+
+## Marca
+La carpeta `Brand/` tiene el aspecto común de los plugins de DJAMP. Ver `Brand/LEEME.md`.
+
+## Probar la interfaz
+    cmake -B build -DGHOST_TESTS=ON
+    cmake --build build --config Release --target GhostTest
+
+El programa pulsa los controles, comprueba el resultado y guarda capturas en `capturas/`.
