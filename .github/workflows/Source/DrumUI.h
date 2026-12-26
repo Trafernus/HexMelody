@@ -10,7 +10,7 @@ public:
         btn[2].setup (brand::icon::heart, U ("Me gusta este ritmo")); btn[3].setup (brand::icon::cross, U ("No me gusta este ritmo"));
         for (int i = 0; i < 4; ++i) { btn[i].onClick = [this, i] { press (i + 1); }; addAndMakeVisible (btn[i]); }
         drag.setIcon (brand::icon::grip); drag.setButtonText (U ("Arrastrar batería"));
-        drag.make = [this] { return drumMidi (proc.drum, proc.bpm); };
+        drag.make = [this] { return drumMidi (proc.drum, proc.settings, proc.bpm); };
         addAndMakeVisible (drag);
         startTimerHz (30);
     }

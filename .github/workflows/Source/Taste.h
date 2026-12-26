@@ -12,29 +12,9 @@ inline void usePreset (HexProcessor& proc, const Preset& p)
     Settings s;
     s.key = p.key; s.scale = p.scale; s.genre = p.genre; s.mood = p.mood; s.melType = p.melType;
     s.chords = p.chords; s.pattern = p.pattern; s.style = p.style; s.melSeed = p.seed; s.sig = GENRES[(size_t) p.genre].sig;
+    const auto& old = proc.settings; // el preset cambia la idea, no la estructura elegida
+    s.part = old.part; s.song = old.song; s.songCount = old.songCount;
     proc.apply (s);
-}
-
-using Features = std::array<double, 6>;
-inline Features features (const std::vector<Note>& notes, double beats)
-{
-    std::vector<Note> m;
-    for (auto& n : notes) if (n.channel == 1) m.push_back (n);
-    std::sort (m.begin(), m.end(), [] (const Note& a, const Note& b) { return a.start < b.start; });
-    Features f {};
-    if (m.size() < 2) return f;
-    int low = 127, high = 0;
-    for (size_t i = 0; i < m.size(); ++i)
-    {
-        f[1] += m[i].length;
-        if (i > 0) f[2] += std::abs (m[i].pitch - m[i - 1].pitch);
-        if (std::fmod (m[i].start, 1.0) > 0.1) f[3] += 1;
-        low = juce::jmin (low, m[i].pitch); high = juce::jmax (high, m[i].pitch);
-    }
-    const double n = (double) m.size();
-    f[5] = juce::jmax (0.0, 1.0 - f[1] / beats); // aire
-    f[0] = n * 4.0 / beats; f[1] /= n; f[2] /= n - 1; f[3] /= n; f[4] = high - low;
-    return f;
 }
 
 struct Taste
@@ -69,7 +49,15 @@ struct Taste
                 if (x.size() == 5) e.notes.push_back ({ juce::jlimit (1, 4, x[0].getIntValue()), juce::jlimit (0, 127, x[1].getIntValue()),
                                                         juce::jlimit (1, 127, x[2].getIntValue()), x[3].getDoubleValue(), x[4].getDoubleValue() });
             }
+            if (part.size() > 3) HexProcessor::readSong (e.s, part[3]);
+            else HexProcessor::readSong (e.s, "1,2,3,4,5,4"); // favoritos antiguos: la única estructura que había
             entries.push_back (std::move (e));
+        }
+        liked = disliked = {};
+        for (auto& e : entries)
+        {
+            const auto f = features (e.notes, loopLength (e.s), SIGS[e.s.sig].num * 4.0 / SIGS[e.s.sig].den);
+            for (size_t i = 0; i < fCount; ++i) (e.vote > 0 ? liked : disliked)[i] += f[i] / count (e.vote);
         }
     }
     bool add (int vote, Settings s, const std::vector<Note>& notes) // votar de nuevo la misma idea reemplaza el voto
@@ -79,6 +67,7 @@ struct Taste
         for (int* v : HexProcessor::fields (s)) values << *v << ",";
         values << s.pattern;
         for (auto& n : notes) data << n.channel << "," << n.pitch << "," << n.velocity << "," << n.start << "," << n.length << ";";
+        data << "|" << HexProcessor::writeSong (s);
         juce::StringArray lines;
         file().readLines (lines);
         for (int i = lines.size(); --i >= 0;)
@@ -98,46 +87,63 @@ struct Taste
     // más alto = más parecido a lo que gusta y más lejos de lo rechazado
     double score (const Features& f) const
     {
-        static const double SPREAD[] = { 3.0, 0.5, 1.5, 0.2, 6.0, 0.2 };
         double result = 0;
         for (int vote : { 1, -1 })
         {
             const int c = count (vote);
             if (c == 0) continue;
-            Features mean {};
-            for (auto& e : entries)
-                if (e.vote == vote)
-                {
-                    const auto g = features (e.notes, loopLength (e.s));
-                    for (size_t i = 0; i < 6; ++i) mean[i] += g[i] / c;
-                }
             double d = 0;
-            for (size_t i = 0; i < 6; ++i) d += std::pow ((f[i] - mean[i]) / SPREAD[i], 2.0);
-            result += vote > 0 ? -d : 0.5 * juce::jmin (d, 6.0);
+            const auto& mean = vote > 0 ? liked : disliked;
+            for (size_t i = 0; i < fCount; ++i) d += std::pow ((f[i] - mean[i]) / SPREAD[i], 2.0) / fCount;
+            result += vote > 0 ? -juce::jmin (d, 6.0) : 0.5 * juce::jmin (d, 6.0);
         }
         return result;
     }
-    // prueba 24 melodías y devuelve una de las 3 mejores, para no repetir siempre la misma
-    int bestSeed (Settings s) const
+    // Compone muchas candidatas y elige: que suene bien, que se parezca a lo que gusta y que no repita lo de hoy
+    Settings next (Settings s, const Session& session, bool newChords)
     {
         auto& r = juce::Random::getSystemRandom();
-        if (entries.empty()) return r.nextInt (1000000);
-        std::vector<std::pair<double, int>> tries;
-        for (int i = 0; i < 24; ++i)
+        std::vector<int> progs; // acordes que no se acaban de rechazar
+        if (newChords && s.planCount == 0)
         {
-            s.melSeed = r.nextInt (1000000);
-            tries.push_back ({ score (features (arrange (s).notes, loopLength (s))), s.melSeed });
+            std::vector<int> used { s.prog };
+            for (size_t i = session.shown.size(); i-- > 0 && used.size() < 6;) if (session.shown[i].verdict < 0 && session.shown[i].genre == s.genre) used.push_back (session.shown[i].prog);
+            for (int i = 0; i < PROGRESSIONS; ++i) if (std::find (used.begin(), used.end(), i) == used.end()) progs.push_back (i);
         }
-        std::sort (tries.rbegin(), tries.rend());
-        return tries[(size_t) r.nextInt (3)].second;
+        struct Try { Settings s; Session::Shown d; double q; };
+        std::vector<Try> tries;
+        Features usual {};
+        constexpr int COUNT = 60;
+        for (int i = 0; i < COUNT; ++i)
+        {
+            auto c = s;
+            c.melSeed = r.nextInt (1000000);
+            if (! progs.empty()) c.prog = progs[(size_t) r.nextInt ((int) progs.size())];
+            auto test = c; if (test.part == 1) test.part = 0; // se juzga la idea, no la canción entera
+            const auto notes = arrange (test).notes;
+            tries.push_back ({ c, Session::describe (notes, test), quality (notes, test) });
+            for (size_t k = 0; k < fCount; ++k) usual[k] += tries.back().d.f[k] / COUNT;
+        }
+        for (auto& t : tries) t.q = 1.5 * t.q + 0.6 * score (t.d.f) + session.fit (t.d, usual);
+        return std::max_element (tries.begin(), tries.end(), [] (const Try& a, const Try& b) { return a.q < b.q; })->s;
     }
-    bool forMe (Settings& s) const // parte de un favorito al azar
+    int bestSeed (const Settings& s, const Session& session) { return next (s, session, false).melSeed; }
+    bool forMe (Settings& s, const Session& session) // parte de un favorito al azar
     {
-        std::vector<const Entry*> liked;
-        for (auto& e : entries) if (e.vote > 0) liked.push_back (&e);
-        if (liked.empty()) return false;
-        s = liked[(size_t) juce::Random::getSystemRandom().nextInt ((int) liked.size())]->s;
-        s.melSeed = bestSeed (s);
+        std::vector<const Entry*> good;
+        for (auto& e : entries) if (e.vote > 0) good.push_back (&e);
+        if (good.empty()) return false;
+        s = good[(size_t) juce::Random::getSystemRandom().nextInt ((int) good.size())]->s;
+        s.melSeed = bestSeed (s, session);
         return true;
     }
+    Features usualFor (Settings s) const // lo normal con estos ajustes, para comparar un rechazo
+    {
+        Features u {};
+        if (s.part == 1) s.part = 0;
+        for (int i = 0; i < 40; ++i) { s.melSeed = 7919 * i + 13; const auto f = features (arrange (s).notes, loopLength (s), SIGS[s.sig].num * 4.0 / SIGS[s.sig].den); for (size_t k = 0; k < fCount; ++k) u[k] += f[k] / 40; }
+        return u;
+    }
+private:
+    Features liked {}, disliked {}; // medias de lo votado
 };

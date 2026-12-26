@@ -45,6 +45,13 @@ int main (int argc, char** argv)
     if (Taste::file().existsAsFile()) { std::cout << "Hay votos reales guardados: ejecuta con otra carpeta de usuario\n"; return 2; }
     const auto out = juce::File::getCurrentWorkingDirectory().getChildFile (argc > 1 ? argv[1] : "capturas");
     out.createDirectory();
+    if (argc > 2) // proyecto guardado con la versión anterior: estado y notas esperadas
+    {
+        juce::MemoryBlock st; juce::File (argv[2]).loadFileAsData (st);
+        HexProcessor old; old.setStateInformation (st.getData(), (int) st.getSize());
+        juce::String t; for (auto& n : old.notes) t << n.channel << " " << n.pitch << " " << n.velocity << " " << juce::String (n.start, 4) << " " << juce::String (n.length, 4) << "\n";
+        check (t.isNotEmpty() && t == juce::File (juce::String (argv[2]) + ".txt").loadFileAsString(), "un proyecto antiguo sin editar conserva sus notas");
+    }
     HexProcessor p;
     p.setPlayConfigDetails (0, 2, 44100, 512); p.prepareToPlay (44100, 512);
     std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
@@ -79,7 +86,7 @@ int main (int argc, char** argv)
     choose ("Escala", 2); check (p.settings.scale == 1, "escala");
     choose ("Compás", 1); check (p.settings.sig == 0, "compás");
     choose ("Duración", 8); check (p.settings.bars == 8, "duración");
-    choose ("Sección", 2); check (totalBars (p.settings) == 36, "canción completa");
+    choose ("Sección", 2); check (totalBars (p.settings) == 60, "canción completa");
     choose ("Patrón rítmico", 3); check (p.settings.pattern == 2, "patrón");
     choose ("Artista de referencia", 1); check (p.settings.style == 1 && p.settings.genre == 0, "referencia");
     press ("Melodía nueva sola (Auto)"); shot ("2-ajustes"); press ("Melodía nueva sola (Auto)");
@@ -102,7 +109,74 @@ int main (int argc, char** argv)
     press ("Preset anterior"); press ("Preset anterior");
     for (int i = 0; i < 11 && ! same (liked, only (p, 1)); ++i) press ("Preset siguiente");
     check (same (liked, only (p, 1)), "el favorito vuelve con sus notas");
-    press ("No me gusta: evitar ideas parecidas"); press ("Generar para mí");
+    press ("No me gusta: dame otra distinta"); press ("Generar para mí");
+
+    // Rechazo: siempre otra idea, nunca parecida a lo rechazado
+    {
+        double worst = 0; const int first = p.session.rejected();
+        for (int i = 0; i < 12; ++i)
+        {
+            const auto no = Session::describe (p.notes, p.settings);
+            press ("No me gusta: dame otra distinta");
+            const auto now = Session::describe (p.notes, p.settings);
+            for (auto& x : p.session.shown) if (x.verdict < 0) worst = juce::jmax (worst, Session::alike (now, x));
+            if (now.prog == no.prog) worst = 1;
+        }
+        std::cout << "ok    parecido máximo con lo rechazado: " << worst << "\n";
+        check (worst < 0.6 && p.session.rejected() == first + 12, "rechazar trae algo distinto");
+        const auto now = p.notes; press ("Generar"); press ("Volver a la idea anterior"); check (same (now, p.notes), "volver a la idea anterior");
+    }
+    shot ("8-rechazo");
+    press ("Arreglar"); check (totalBars (p.settings) == p.settings.bars, "arreglar conserva la duración");
+
+    // Estructuras
+    {
+        choose ("Sección", 1);
+        const auto loop = only (p, 1);
+        press ("Más notas"); const auto hand = only (p, 1);
+        auto* bar = find<juce::Button> (*ed, "Elegir estructura"); check (bar != nullptr, "botón de estructura");
+        auto* song = bar == nullptr ? nullptr : dynamic_cast<SongBar*> (bar->getParentComponent());
+        if (song == nullptr) return 1;
+        for (int k = 0; k < (int) STRUCTURES.size(); ++k)
+        {
+            song->use (k);
+            int bars = 0; for (auto b : STRUCTURES[(size_t) k].song) bars += SECTIONS[b].bars;
+            check (totalBars (p.settings) == bars && p.settings.songCount == (int) STRUCTURES[(size_t) k].song.size(), STRUCTURES[(size_t) k].name);
+        }
+        song->use (0); shot ("9-estructura");
+        auto part = [&] (int index) { Block b; blockNumber (p.settings, index, b); const double l = barBeats (p.settings); std::vector<Note> v;
+                                      for (auto& n : p.notes) if (n.channel == 1 && n.start >= b.start * l - 0.1 && n.start < (b.start + b.bars) * l - 0.1) { v.push_back (n); v.back().start -= b.start * l; } return v; };
+        auto chorus = part (3); chorus.resize (juce::jmin (chorus.size(), hand.size()));
+        check (same (chorus, hand), "el coro usa la melodía editada a mano");
+        check (! same (part (2), part (6)) || ! same (part (1), part (4)) , "las secciones repetidas varían");
+        const auto moved = part (5); song->move (5, 1);
+        check (p.settings.song[1] == 5 && same (moved, part (1)), "mover una sección conserva sus notas");
+        song->act (1, 3); check (p.settings.songCount == 9, "quitar"); song->insert (2, 7); check (p.settings.song[2] == 7 && p.settings.songCount == 10, "añadir drop");
+        const auto version = part (1); song->act (1, 2); check (! same (version, part (1)), "otra versión de la sección");
+        juce::MemoryBlock st; p.getStateInformation (st); HexProcessor q2; q2.setStateInformation (st.getData(), (int) st.getSize());
+        check (same (q2.notes, p.notes) && q2.settings.song == p.settings.song, "el proyecto conserva la canción");
+        p.drum.on = true;
+        for (int i : { 0, 4 })
+        {
+            juce::MidiFile mf; juce::FileInputStream in (song->midiOf (i)); Block b; blockNumber (p.settings, i, b);
+            const bool read = in.openedOk() && mf.readFrom (in); double end = 0; bool drums = false;
+            for (int t = 0; t < mf.getNumTracks(); ++t) { end = juce::jmax (end, mf.getTrack (t)->getEndTime()); for (auto* e : *mf.getTrack (t)) drums = drums || e->message.getChannel() == 10; }
+            check (read && end <= b.bars * barBeats (p.settings) * 960 + 1 && drums, "MIDI de una sección, con batería");
+        }
+        p.preview = true; run (6000); p.preview = false; run (1); p.drum.on = false;
+        song->use (-1); check (p.settings.part == 0 && same (only (p, 1), hand), "volver al loop recupera lo editado");
+        juce::ignoreUnused (loop);
+    }
+
+    // Ventana
+    const int fullWidth = ed->getWidth();
+    choose ("Tamaño de ventana", 60); check (ed->getWidth() == juce::roundToInt (1140 * 0.6), "ventana al 60 %"); shot ("10-pequena");
+    ed->setSize (1425, 950); check (std::abs (p.windowScale - 1.25) < 0.001, "esquina: escala libre");
+    press ("Vista compacta"); check (ed->getWidth() == 950 && p.compact, "vista compacta"); shot ("11-compacta");
+    press ("Generar"); press ("Vista completa"); check (! p.compact, "vista completa"); 
+    choose ("Tamaño de ventana", 75);
+    { std::unique_ptr<juce::AudioProcessorEditor> other; HexProcessor q3; ed = nullptr; top = nullptr; other.reset (q3.createEditor()); check (other->getWidth() == 855, "recuerda el tamaño"); }
+    ed.reset (p.createEditor()); top = ed.get(); choose ("Tamaño de ventana", 100); check (ed->getWidth() == fullWidth, "ventana al 100 %");
 
     press ("Drum Machine"); press ("Batería"); check (p.drum.on, "activar batería");
     p.preview = true; run (150); shot ("4-bateria"); p.preview = false; run (1);

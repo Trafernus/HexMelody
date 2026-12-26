@@ -81,6 +81,12 @@ inline std::vector<int> harmonize (const Analysis& a, double barLen, int variant
     return result;
 }
 
+inline void setPlan (Settings& s, const std::vector<int>& degrees)
+{
+    s.planCount = juce::jmin ((int) degrees.size(), (int) s.plan.size());
+    for (int i = 0; i < s.planCount; ++i) s.plan[(size_t) i] = (int8_t) degrees[(size_t) i];
+}
+
 struct Ideas { int harmony = 0, bass = 0; bool inScale = false, answer = false; int octave = 0; };
 
 inline std::vector<Note> buildCapture (const Analysis& a, const Settings& s, double barLen, const Ideas& idea)
@@ -107,25 +113,10 @@ inline std::vector<Note> buildCapture (const Analysis& a, const Settings& s, dou
         for (size_t i = 0; i < count; ++i) { auto n = out[i]; n.start += half; out.push_back (n); }
         if (count > 0) { auto& last = out.back(); last.pitch += ((a.key - last.pitch % 12 + 18) % 12) - 6; }
     }
-    static const char* const BASS[] = { "", "x-------x---x---", "x..x..x.x..x..x.", "..x...x...x...x." };
-    const juce::String bp (idea.bass == 0 ? GENRES[(size_t) s.genre].bass : BASS[idea.bass]);
-    const int steps = juce::roundToInt (barLen * 4);
-    for (int bar = 0; bar < a.bars; ++bar)
-    {
-        const int d = chords[(size_t) bar];
-        for (int t = 0; t < 3; ++t)
-        {
-            int p = (a.key + degreePitch (scale, d + 2 * t)) % 12 + 48;
-            if (p < 52) p += 12;
-            out.push_back ({ 2, p, 66, bar * barLen, barLen * 0.98 });
-        }
-        for (int i = 0; i < steps; ++i)
-        {
-            if (bp[i % bp.length()] != 'x') continue;
-            int len = 1;
-            while (i + len < steps && len < 6 && bp[(i + len) % bp.length()] != 'x') ++len;
-            out.push_back ({ 3, 36 + (a.key + degreePitch (scale, d)) % 12, 100, bar * barLen + i * 0.25, len * 0.23 });
-        }
-    }
+    // acordes, bajo y respuesta los escribe el mismo motor que las ideas nuevas
+    auto full = s;
+    full.key = a.key; full.scale = a.minor ? 5 : 0; full.part = 0; full.bars = a.bars;
+    setPlan (full, chords);
+    for (auto& n : arrange (full).notes) if (n.channel != 1) out.push_back (n);
     return out;
 }

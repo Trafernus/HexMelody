@@ -67,6 +67,10 @@ namespace icon
     inline constexpr Icon right  { "M8 4L14 10L8 16", "" };
     inline constexpr Icon down   { "M5 8L10 13L15 8", "" };
     inline constexpr Icon info   { "M3 10A7 7 0 0 1 17 10A7 7 0 0 1 3 10ZM10 9.5V14M10 6V6.4", "" };
+    inline constexpr Icon undo   { "M4 7H12A4.5 4.5 0 0 1 12 16H7M7 3.5L3.5 7L7 10.5", "" };
+    inline constexpr Icon shrink { "M8 3V8H3M12 17V12H17M8 8L3 3M12 12L17 17", "" };
+    inline constexpr Icon grow   { "M3 8V3H8M17 12V17H12M3 3L8 8M17 17L12 12", "" };
+    inline constexpr Icon plus   { "M10 4V16M4 10H16", "" };
     inline constexpr Icon save   { "M10 3V12M6 8.5L10 12.5L14 8.5M3 16.5H17", "" };
 }
 inline void draw (juce::Graphics& g, const Icon& i, juce::Rectangle<float> box, juce::Colour c)
@@ -105,7 +109,7 @@ inline void drawBackground (juce::Graphics& g, juce::Rectangle<int> area)
     g.fillRect (r);
 }
 constexpr int stripWidth = 54;
-inline void drawStrip (juce::Graphics& g, int height, const juce::String& product) // franja con logo y nombre
+inline void drawStrip (juce::Graphics& g, int height, const juce::String& product, bool signature = true) // franja con logo y nombre
 {
     g.setColour (colour::strip); g.fillRect (0, 0, stripWidth, height);
     drawLogo (g, { 8.0f, 18.0f, 38.0f, 28.0f });
@@ -115,6 +119,7 @@ inline void drawStrip (juce::Graphics& g, int height, const juce::String& produc
     const int w = (int) juce::GlyphArrangement::getStringWidth (f, product) + 4;
     g.setFont (f); g.setColour (colour::text);
     g.drawText (product, 18, 0, w, stripWidth, juce::Justification::centredLeft, false);
+    if (! signature) return;
     g.setFont (bodyFont (13)); g.setColour (colour::muted);
     g.drawText ("by DJAMP", 18 + w + 10, 0, 80, stripWidth, juce::Justification::centredLeft, false);
 }
@@ -251,6 +256,11 @@ struct Look : juce::LookAndFeel_V4 // listas, menús, interruptores, texto y ayu
         g.fillEllipse (on ? pill.getRight() - 14 : pill.getX() + 2, pill.getY() + 2, 12, 12);
         g.setColour (b.findColour (juce::ToggleButton::textColourId)); g.setFont (bodyFont (13));
         g.drawText (b.getButtonText(), r, juce::Justification::centredLeft, false);
+    }
+    void drawCornerResizer (juce::Graphics& g, int w, int h, bool over, bool) override
+    {
+        g.setColour (over ? colour::ice : colour::muted);
+        for (float k : { 0.35f, 0.65f }) g.drawLine (w * k, h - 3.0f, w - 3.0f, h * k, 1.4f);
     }
     juce::Rectangle<int> getTooltipBounds (const juce::String& t, juce::Point<int> p, juce::Rectangle<int> parent) override
     {

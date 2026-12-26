@@ -1,6 +1,7 @@
 #pragma once
 #include <juce_core/juce_core.h>
 #include <vector>
+#include <array>
 
 inline juce::String U (const char* s) { return juce::String::fromUTF8 (s); }
 
@@ -57,15 +58,75 @@ static const std::vector<Mood> MOODS = { // densidad -1/0/1, salto %, octava
     { "Chill",       3, {{0,1,0,1},{3,2,1,0},{0,5,1,4}},  0, 15,   0, 76 } };
 
 struct Settings { int key = 9, scale = 5, genre = 0, sig = 0, bars = 4, mood = 1, prog = 0, melSeed = 1, bassSeed = 0,
-    melType = 0, chords = 0, voicing = 0, bassType = 0, energy = 0, lift = 0, part = 0, style = 0, pattern = 0; };
-// part: 0 loop, 1 canción completa, 2 verso, 3 pre, 4 coro, 5 puente
+    melType = 0, chords = 0, voicing = 0, bassType = 0, energy = 0, lift = 0, part = 0, style = 0, pattern = 0;
+    int songCount = 10;
+    std::array<uint8_t, 24> song { { 1, 2, 3, 4, 2, 5, 3, 4, 2, 6 } }; // tipo de sección + 16 * versión
+    int planCount = 0;                                               // acordes propios (captura); 0 = los de prog
+    std::array<int8_t, 8> plan {}; };
+// part: 0 loop, 1 canción completa, 2 verso, 3 pre, 4 coro, 5 puente, 6 outro, 7 drop, 8 intro
+// voicing: 0 automático, 1 con 7ma, 2 abiertos, 3 con 9na, 4 tríadas
+
+enum SectionType { secLoop, secIntro, secVerse, secPre, secChorus, secBridge, secOutro, secDrop, secTypes };
+struct Section { const char *name, *shortName; int bars; bool lead, bass; };
+static const Section SECTIONS[secTypes] = {
+ {"Loop","Loop",4,true,true}, {"Intro","Intro",4,true,false}, {"Verso","Verso",8,true,true}, {"Pre-coro","Pre",4,true,true},
+ {"Coro","Coro",8,true,true}, {"Puente","Puente",4,true,false}, {"Outro","Outro",4,true,true}, {"Drop","Drop",8,true,true} };
+
+struct Block { int index = 0, type = 0, take = 0, start = 0, bars = 4, occurrence = 0, total = 1; }; // compases
+inline bool blockNumber (const Settings& s, int index, Block& b) // sin memoria dinámica: también lo usa el audio
+{
+    if (s.part != 1)
+    {
+        b = {}; b.type = s.part == 0 ? 0 : s.part == 8 ? (int) secIntro : s.part;
+        b.bars = s.part == 0 ? s.bars : SECTIONS[b.type].bars;
+        return index == 0;
+    }
+    if (index < 0 || index >= s.songCount) return false;
+    b = {}; b.index = index; b.type = s.song[(size_t) index] % 16; b.take = s.song[(size_t) index] / 16; b.bars = SECTIONS[b.type].bars; b.total = 0;
+    for (int i = 0; i < s.songCount; ++i)
+    {
+        const int t = s.song[(size_t) i] % 16;
+        if (i < index) b.start += SECTIONS[t].bars;
+        if (t == b.type) { if (i < index) ++b.occurrence; ++b.total; }
+    }
+    return true;
+}
+inline bool blockAt (const Settings& s, int bar, Block& b)
+{
+    for (int i = 0; blockNumber (s, i, b); ++i) if (bar < b.start + b.bars) return true;
+    return false;
+}
 inline int totalBars (const Settings& s)
 {
-    static const int N[] = { 0, 36, 8, 4, 8, 4 };
-    return s.part == 0 ? s.bars : N[s.part];
+    if (s.part == 0) return s.bars;
+    Block b; int n = 0;
+    for (int i = 0; blockNumber (s, i, b); ++i) n += b.bars;
+    return juce::jmax (1, n);
 }
+struct Structure { const char* name; std::vector<uint8_t> song; std::vector<int> genres; }; // géneros a los que mejor les va
+static const std::vector<Structure> STRUCTURES = {
+ {"Completa",               {1,2,3,4,2,5,3,4,2,6}, {5,9,10,12,13}},
+ {"Éxito pop",              {1,2,3,4,2,3,4,5,4,6}, {5,10,15,18}},
+ {"Urbana directa",         {1,4,2,3,4,2,4,6},     {0,1,2,7,18}},
+ {"Empieza por el coro",    {4,2,3,4,2,4,5,4},     {0,2,3,4,18}},
+ {"Club con dos drops",     {1,2,3,7,5,3,7,6},     {6,14,16,17,19,20}},
+ {"Club con voz",           {1,2,3,4,7,2,3,4,7,6}, {6,15,16,17}},
+ {"Loop que evoluciona",    {1,2,4,2,4,6},         {3,4,7,8,9,11}},
+ {"Corta para redes",       {4,2,4,6},             {0,1,3,5,16}} };
+inline void useStructure (Settings& s, const std::vector<uint8_t>& song)
+{
+    s.part = 1; s.songCount = juce::jmin ((int) song.size(), (int) s.song.size());
+    std::copy_n (song.begin(), s.songCount, s.song.begin());
+}
+
+// Progresiones comunes en éxitos, por modo (grados, 0 = I)
+static const int MORE[2][12][4] = {
+ { {0,4,5,3},{5,3,0,4},{3,0,4,5},{0,2,3,4},{0,3,5,4},{1,4,0,5},{3,4,2,5},{0,5,1,4},{5,4,3,4},{0,3,0,4},{3,3,5,4},{0,2,5,3} },
+ { {0,5,2,6},{0,3,5,6},{5,6,0,0},{0,2,6,3},{5,2,6,0},{0,6,5,6},{3,0,6,5},{0,0,5,6},{5,6,0,2},{0,4,5,2},{3,5,0,6},{0,2,5,4} } };
+constexpr int PROGRESSIONS = 16;
 inline const int* progression (const Settings& s)
 {
+    if (s.prog >= 4) return MORE[SCALES[(size_t) s.scale].minor ? 1 : 0][juce::jmin (s.prog - 4, 11)];
     static const int POOL[2][3][4] = { { {0,4,5,3}, {0,5,3,4}, {0,3,4,3} }, { {0,5,2,6}, {0,3,5,4}, {0,6,5,6} } };
     const auto& g = GENRES[(size_t) s.genre];
     const auto& m = MOODS[(size_t) s.mood];
@@ -73,7 +134,6 @@ inline const int* progression (const Settings& s)
     const bool minor = SCALES[(size_t) g.scale].minor; // el ánimo solo manda si es compatible con el género
     return SCALES[(size_t) m.scale].minor == minor ? m.prog[s.prog - 1] : POOL[minor ? 1 : 0][s.prog - 1];
 }
-inline int chordAt (const Settings& s, int bar) { return progression (s)[(bar % 4) % (s.chords == 0 ? 4 : s.chords)]; }
 static const char* const FORMS[5]    = { "AABA", "ABAB", "AAAB", "AABC", "ABAC" };
 static const char* const CONTOURS[4] = { "arco", "descendente", "ascendente", "ola" };
 
@@ -97,3 +157,8 @@ inline juce::String chordName (const Settings& s, int d)
     return juce::String (NOTE[(s.key + r) % 12]) + (third == 4 ? (fifth == 8 ? "+" : "") : (fifth == 6 ? "dim" : "m"));
 }
 
+inline bool diminished (const Settings& s, int d)
+{
+    const auto& st = chordScale (s);
+    return degreePitch (st, d + 4) - degreePitch (st, d) == 6;
+}

@@ -39,6 +39,25 @@ struct DrumState
     }
 };
 
+// Batería en la canción: cada sección deja entrar unas piezas y prepara la siguiente
+inline bool drumHit (const DrumState& d, const Settings& s, int r, int step)
+{
+    const bool beat = d.get (r, step % (d.steps * 2));
+    Block b;
+    if (s.part != 1 || ! blockAt (s, step / d.steps, b)) return beat;
+    const int bar = step / d.steps - b.start, i = step % d.steps, left = b.bars - 1 - bar; // compases que faltan
+    const bool fill = left == 0 && i >= d.steps - 4;
+    switch (b.type)
+    {
+        case secIntro:  return r >= 3 && beat && bar >= b.bars / 2;
+        case secVerse:  return r == 1 && fill ? i % 2 == 0 : beat && (b.occurrence > 0 || r < 4);
+        case secPre:    return r == 0 ? beat && bar < b.bars / 2 : r == 1 && left == 0 ? i % (i >= d.steps / 2 ? 1 : 2) == 0 : beat; // redoble
+        case secBridge: return (r == 2 || r == 3 || r == 5) && beat;
+        case secOutro:  return left == 0 ? r == 0 && i == 0 : beat && r != 1 && r != 2;
+        default:        return (r == 4 && bar == 0 && i == 0) || (r == 1 && fill && left == 0 ? i % 2 == 0 || beat : beat);
+    }
+}
+
 struct DrumTaste // votos de batería por género
 {
     static juce::File file() { return Taste_dir().getChildFile ("bateria.txt"); }
@@ -109,19 +128,28 @@ struct DrumSynth // sonidos sintetizados solo para escuchar el patrón
     }
 };
 
-inline juce::File drumMidi (const DrumState& d, double bpm)
+// from y to en negras
+inline juce::MidiMessageSequence drumTrack (const DrumState& d, const Settings& s, double from, double to)
 {
     juce::MidiMessageSequence seq;
+    seq.addEvent (juce::MidiMessage::textMetaEvent (3, "Bateria"));
+    for (int i = juce::roundToInt (from * 4); i < juce::roundToInt (to * 4); ++i)
+        for (int r = 0; r < 6; ++r)
+            if (drumHit (d, s, r, i))
+            {
+                const double t = (i * 0.25 - from) * 960;
+                seq.addEvent (juce::MidiMessage::noteOn (10, DRUM_NOTES[r], (juce::uint8) (i % 4 == 0 ? 112 : 88)), t);
+                seq.addEvent (juce::MidiMessage::noteOff (10, DRUM_NOTES[r]), t + 220.0);
+            }
+    seq.addEvent (juce::MidiMessage::endOfTrack(), (to - from) * 960); // conserva los compases completos
+    seq.sort(); seq.updateMatchedPairs();
+    return seq;
+}
+inline juce::File drumMidi (const DrumState& d, const Settings& s, double bpm)
+{
+    auto seq = drumTrack (d, s, 0, s.part == 1 ? loopLength (s) : d.steps * 0.5);
     seq.addEvent (juce::MidiMessage::tempoMetaEvent (juce::roundToInt (60000000.0 / bpm)));
     seq.addEvent (juce::MidiMessage::timeSignatureMetaEvent (SIGS[d.sig].num, SIGS[d.sig].den));
-    for (int r = 0; r < 6; ++r)
-        for (int i = 0; i < d.steps * 2; ++i)
-            if (d.get (r, i))
-            {
-                seq.addEvent (juce::MidiMessage::noteOn (10, DRUM_NOTES[r], (juce::uint8) (i % 4 == 0 ? 112 : 88)), i * 240.0);
-                seq.addEvent (juce::MidiMessage::noteOff (10, DRUM_NOTES[r]), i * 240.0 + 220.0);
-            }
-    seq.addEvent (juce::MidiMessage::endOfTrack(), d.steps * 2 * 240.0); // conserva los 2 compases completos
     seq.sort(); seq.updateMatchedPairs();
     juce::MidiFile mf; mf.setTicksPerQuarterNote (960); mf.addTrack (seq);
     auto f = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("ghost_drums_" + juce::String (juce::Time::getMillisecondCounter()) + ".mid");

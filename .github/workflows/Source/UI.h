@@ -4,10 +4,6 @@ inline juce::Colour partColour (int ch)
     return ch == 2 ? brand::colour::copper : ch == 3 ? brand::colour::violet : ch == 4 ? brand::colour::steel : brand::colour::sky;
 }
 inline double barBeats (const Settings& s) { return SIGS[s.sig].num * 4.0 / SIGS[s.sig].den; }
-inline int suggestedDegree (const Settings& s, int bar)
-{
-    return s.style > 0 && s.prog == 0 ? STYLES[s.style - 1].prog[(bar % 4) % (s.chords == 0 ? 4 : s.chords)] : chordAt (s, bar);
-}
 // Nombre del acorde que suena en un compás, leído de las notas (vale también tras capturar o editar)
 inline juce::String chordInBar (const std::vector<Note>& notes, const Settings& s, int bar)
 {
@@ -18,7 +14,7 @@ inline juce::String chordInBar (const std::vector<Note>& notes, const Settings& 
         if (n.channel == 2 && n.start < to - 0.05 && n.start + n.length > from + 0.05) { has[n.pitch % 12] = true; low = juce::jmin (low, n.pitch); }
     if (low == 128) return {};
     const auto& st = chordScale (s);
-    const int d = suggestedDegree (s, bar);
+    const int d = plannedDegree (s, bar);
     auto pc = [&] (int degree) { return (s.key + degreePitch (st, degree)) % 12; };
     if (has[pc (d)] && has[pc (d + 2)] && has[pc (d + 4)]) return chordName (s, d);
     static const struct { int third, fifth; const char* suffix; } KINDS[] = { {4,7,""}, {3,7,"m"}, {3,6,"dim"}, {4,8,"+"} };
@@ -40,12 +36,21 @@ public:
         for (int i = 0; i < 6; ++i)
         {
             btn[i].setButtonText (U (NAMES[i]));
-            btn[i].onClick = [this, i] { tool (i + 3); };
+            btn[i].onClick = [this, i] { if (beforeEdit) beforeEdit(); tool (i + 3); };
             addAndMakeVisible (btn[i]);
         }
+        fix.setIcon (brand::icon::spark); fix.setButtonText ("Arreglar"); fix.setTint (brand::colour::ice);
+        fix.setTooltip (U ("Conserva la idea y corrige solo lo flojo de la melodía"));
+        addAndMakeVisible (fix);
         startTimerHz (30);
     }
-    std::function<void()> onEdit;
+    std::function<void()> onEdit, beforeEdit;
+    brand::Button fix { brand::Button::quiet };
+    void goTo (double beat)
+    {
+        offset = juce::jlimit (0.0, juce::jmax (0.0, loopLength (proc.settings) - view()), beat);
+        repaint();
+    }
     int part() const { return tab; }
     void setPart (int channel) { tab = channel; fit(); }
 
@@ -53,7 +58,8 @@ public:
     {
         auto row = getLocalBounds().removeFromBottom (28);
         row.removeFromLeft (64); // nombre de la parte
-        for (auto& b : btn) b.setBounds (row.removeFromLeft (b.idealWidth()));
+        for (auto& b : btn) b.setBounds (row.removeFromLeft (b.idealWidth() - 2));
+        fix.setBounds (row.removeFromRight (fix.idealWidth() + 12));
         fit();
     }
 
@@ -129,7 +135,7 @@ public:
 
     void mouseDown (const juce::MouseEvent& e) override
     {
-        held = hit (e.position);
+        held = hit (e.position); moved = false;
         if (held < 0) return;
         original = proc.notes[(size_t) held];
         stretch = e.position.x > box (original).getRight() - 7;
@@ -137,6 +143,8 @@ public:
     void mouseDrag (const juce::MouseEvent& e) override
     {
         if (held < 0 || held >= (int) proc.notes.size() || ! e.mouseWasDraggedSinceMouseDown()) return;
+        if (! moved && beforeEdit) beforeEdit();
+        moved = true;
         const double dt = snap (e.getDistanceFromDragStartX() / area().getWidth() * view());
         const int dp = juce::roundToInt (-e.getDistanceFromDragStartY() / (area().getHeight() / (hi - lo + 1)));
         proc.edit (tab, [&] (std::vector<Note>& v) {
@@ -151,6 +159,7 @@ public:
     void mouseDoubleClick (const juce::MouseEvent& e) override
     {
         if (! area().contains (e.position)) return;
+        if (beforeEdit) beforeEdit();
         const int i = hit (e.position);
         const double t = std::floor ((offset + (e.position.x - area().getX()) / area().getWidth() * view()) * 4) / 4;
         const int p = hi - (int) ((e.position.y - area().getY()) / (area().getHeight() / (hi - lo + 1)));
@@ -239,7 +248,7 @@ private:
     brand::Button btn[6] { Q, Q, Q, Q, Q, Q };
     Note original {};
     int tab = 1, held = -1, lo = 56, hi = 80;
-    bool stretch = false;
+    bool stretch = false, moved = false;
     double offset = 0;
 };
 
