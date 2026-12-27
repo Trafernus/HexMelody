@@ -89,19 +89,45 @@ struct PresetReader : juce::ExtensionsVisitor // el sonido actual de un VST en f
 struct Ableton
 {
     static juce::File queue() { return Library::folder().getChildFile ("ableton"); }
-    static juce::File scripts() // carpeta de scripts de la biblioteca de usuario
+    // Live solo mira en la User Library que tiene configurada, y se puede haber movido: la dice su Library.cfg
+    static juce::File fromConfig (const juce::File& cfg)
     {
-       #if JUCE_WINDOWS
-        const auto root = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory);
-       #else
-        const auto root = juce::File::getSpecialLocation (juce::File::userMusicDirectory);
-       #endif
-        return root.getChildFile ("Ableton/User Library");
+        const auto xml = juce::parseXML (cfg); if (xml == nullptr) return {};
+        std::function<const juce::XmlElement* (const juce::XmlElement&, const char*)> find = [&] (const juce::XmlElement& e, const char* tag) -> const juce::XmlElement* {
+            if (e.hasTagName (tag)) return &e;
+            for (auto* c : e.getChildIterator()) if (auto* f = find (*c, tag)) return f;
+            return nullptr;
+        };
+        const auto* lib = find (*xml, "UserLibrary"); const auto* path = lib != nullptr ? find (*lib, "ProjectPath") : nullptr;
+        const auto text = path != nullptr ? path->getStringAttribute ("Value") : juce::String();
+        return juce::File::isAbsolutePath (text) ? library (juce::File (text)) : juce::File();
     }
+    static juce::File library (const juce::File& f) // admite también la carpeta de encima o la de scripts
+    {
+        if (f.getFileName() == "GhostMelodys") return library (f.getParentDirectory());
+        if (f.getFileName() == "Remote Scripts") return f.getParentDirectory();
+        return f.getChildFile ("User Library").isDirectory() ? f.getChildFile ("User Library") : f;
+    }
+    static juce::File scripts()
+    {
+        const auto app = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory);
+       #if JUCE_WINDOWS
+        const auto prefs = app.getChildFile ("Ableton"); const auto root = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory);
+       #else
+        const auto prefs = app.getChildFile ("Preferences/Ableton"); const auto root = juce::File::getSpecialLocation (juce::File::userMusicDirectory);
+       #endif
+        juce::File best; juce::Time newest; // la versión de Live usada más recientemente
+        for (auto& live : prefs.findChildFiles (juce::File::findDirectories, false, "Live *"))
+            for (auto& cfg : { live.getChildFile ("Preferences/Library.cfg"), live.getChildFile ("Library.cfg") })
+                if (cfg.existsAsFile() && cfg.getLastModificationTime() > newest)
+                    if (const auto f = fromConfig (cfg); f.isDirectory()) { best = f; newest = cfg.getLastModificationTime(); }
+        return best != juce::File() ? best : root.getChildFile ("Ableton/User Library");
+    }
+    static juce::File target (const juce::File& userLibrary) { return userLibrary.getChildFile ("Remote Scripts/GhostMelodys"); }
     static bool install (const juce::File& userLibrary)
     {
-        const auto dir = userLibrary.getChildFile ("Remote Scripts/GhostMelodys");
-        return dir.createDirectory().wasOk() && dir.getChildFile ("__init__.py").replaceWithText (juce::String (ABLETON_SCRIPT).replace ("@COLA@", queue().getFullPathName().replaceCharacter ('\\', '/')), false, false, "\n");
+        const auto dir = target (userLibrary);
+        return dir.createDirectory().wasOk() && dir.getChildFile ("__init__.py").replaceWithText (juce::String (juce::CharPointer_UTF8 (ABLETON_SCRIPT)).replace ("@COLA@", queue().getFullPathName().replaceCharacter ('\\', '/')), false, false, "\n");
     }
     static bool installed (const juce::File& userLibrary) { return userLibrary.getChildFile ("Remote Scripts/GhostMelodys/__init__.py").existsAsFile(); }
     static bool alive() { const auto f = queue().getChildFile ("conectado.txt"); return f.existsAsFile() && (juce::Time::getCurrentTime() - f.getLastModificationTime()).inSeconds() < 30; }

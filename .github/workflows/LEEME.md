@@ -35,8 +35,8 @@ instrumento. **Mi carpeta** arma el kit con tus muestras por su nombre (kick, sn
   ventana, elige el sonido y pulsa el corazón. Un nombre descriptivo ("pluck de playa") ayuda a que Autoproducir lo elija.
 - Si un VST cierra el programa al cargarse, no se vuelve a abrir. Para reintentarlo, bórralo de `vst_bloqueados.txt`.
 - **Enviar al DAW**:
-  - Ableton Live: instala un conector la primera vez. Reinicia Live y elígelo en Preferencias > Link, Tempo y MIDI >
-    Superficie de control > GhostMelodys. Las pistas de audio necesitan Live 12.0.5; Live abre tus VST con su sonido inicial.
+  - Ableton Live: instala un conector la primera vez en la User Library que Live tenga configurada. Reinicia Live y elígelo en Preferencias > Link, Tempo y MIDI >
+    Superficie de control > GhostMelodys. Si no sale en la lista, usa "Reinstalar el conector" y elige esa carpeta. Las pistas de audio necesitan Live 12.0.5; Live abre tus VST con su sonido inicial.
   - Bitwig, Studio One (6.5+) o Cubase 14: guarda un `.dawproject` con notas, VST con su sonido y audio.
   - Cualquier otro: carpeta con un WAV por pista y el MIDI.
 - El plugin tiene salidas separadas (melodía, acordes, bajo, contramelodía, batería) si las activas en el DAW.

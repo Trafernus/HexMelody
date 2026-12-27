@@ -201,7 +201,7 @@ private:
     void sendMenu()
     {
         juce::PopupMenu m; m.setLookAndFeel (&getLookAndFeel());
-        m.addItem (1, "Ableton Live: crear las pistas"); m.addItem (2, "Bitwig, Studio One o Cubase 14: proyecto con pistas..."); m.addItem (3, "Cualquier DAW: carpeta con audio y MIDI");
+        m.addItem (1, "Ableton Live: crear las pistas"); m.addItem (4, "Ableton Live: reinstalar el conector..."); m.addItem (2, "Bitwig, Studio One o Cubase 14: proyecto con pistas..."); m.addItem (3, "Cualquier DAW: carpeta con audio y MIDI");
         juce::Component::SafePointer<StudioView> safe (this);
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&send), [safe] (int id) { if (safe != nullptr && id > 0) safe->deliver (id); });
     }
@@ -210,19 +210,11 @@ private:
         if (id == 1)
         {
             const auto lib = Ableton::scripts();
-            if (! Ableton::installed (lib) && lib.isDirectory() && Ableton::install (lib)) { tell (U ("Conector instalado. Reinicia Live y elige GhostMelodys en Preferencias > Link, Tempo y MIDI > Superficie de control. Solo hay que hacerlo una vez.")); return; }
-            if (! lib.isDirectory())
-            {
-                chooser = std::make_unique<juce::FileChooser> ("Elige la carpeta User Library de Ableton", juce::File::getSpecialLocation (juce::File::userDocumentsDirectory));
-                chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories, [safe = juce::Component::SafePointer<StudioView> (this)] (const juce::FileChooser& c) {
-                    if (safe == nullptr || ! c.getResult().isDirectory()) return;
-                    if (Ableton::installed (c.getResult())) { safe->toAbleton(); return; }
-                    safe->tell (Ableton::install (c.getResult()) ? U ("Conector instalado. Reinicia Live y elige GhostMelodys en Preferencias > Link, Tempo y MIDI > Superficie de control.") : U ("No pude escribir en esa carpeta"));
-                });
-                return;
-            }
+            if (! lib.isDirectory()) { askLibrary (lib); return; }
+            if (! Ableton::installed (lib)) { connect (lib); return; }
             toAbleton(); return;
         }
+        if (id == 4) { askLibrary (Ableton::scripts()); return; }
         if (id == 2)
         {
             chooser = std::make_unique<juce::FileChooser> ("Guardar proyecto", juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("Ghost Melodys.dawproject"), "*.dawproject");
@@ -237,6 +229,19 @@ private:
         if (job.tracks.empty()) { tell ("No hay nada que enviar"); return; }
         const auto dir = job.tracks[0].wav.getParentDirectory(); proc.writeMidi (0, dir.getChildFile ("Todo.mid"));
         dir.revealToUser(); tell (U ("Guardado en Música > Ghost Melodys > ") + dir.getFileName());
+    }
+    void askLibrary (const juce::File& guess)
+    {
+        chooser = std::make_unique<juce::FileChooser> ("Elige la carpeta User Library que usa Live", guess);
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories, [safe = juce::Component::SafePointer<StudioView> (this)] (const juce::FileChooser& c) {
+            if (safe != nullptr && c.getResult().isDirectory()) safe->connect (Ableton::library (c.getResult()));
+        });
+    }
+    void connect (const juce::File& lib)
+    {
+        if (! Ableton::install (lib)) { tell (U ("No pude escribir en ") + lib.getFullPathName()); return; }
+        Ableton::target (lib).revealToUser();
+        tell (U ("Conector instalado en ") + Ableton::target (lib).getFullPathName() + U (". Cierra Live del todo, ábrelo y elige GhostMelodys en Superficie de control."));
     }
     void toAbleton()
     {

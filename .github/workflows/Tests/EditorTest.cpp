@@ -219,6 +219,11 @@ int main (int argc, char** argv)
         for (auto& t : job.tracks) { if (t.wav != juce::File()) { ++audio; good = good && t.wav.getSize() > 1000 && std::abs (t.samples - job.beats * 60 / job.bpm * job.rate) < 2; } else ++midi; }
         check (audio >= 7 && midi >= 7 && good, "audio y notas por pistas, con la duración exacta");
         const auto proj = out.getChildFile ("prueba.dawproject"); check (writeDawProject (job, proj) && juce::ZipFile (proj).getNumEntries() == audio + 2, "proyecto DAWproject");
+        {
+            const auto moved = out.getChildFile ("otro disco/User Library"); moved.createDirectory(); const auto cfg = out.getChildFile ("Library.cfg");
+            auto write = [&] (const juce::File& f) { cfg.replaceWithText ("<?xml version=\"1.0\"?><Ableton><ContentLibrary><UserLibrary><LibraryProject Id=\"0\"><ProjectPath Value=\"" + f.getFullPathName() + "\"/></LibraryProject></UserLibrary></ContentLibrary></Ableton>"); return Ableton::fromConfig (cfg) == moved; };
+            check (write (moved) && write (moved.getParentDirectory()) && Ableton::library (moved.getChildFile ("Remote Scripts")) == moved, "encuentra la User Library movida"); cfg.deleteFile();
+        }
         check (Ableton::install (out.getChildFile ("live")) && Ableton::send (job), "conector de Ableton");
         if (const auto e = juce::SystemStats::getEnvironmentVariable ("GHOST_VST", {}); e.isNotEmpty()) // con un VST3 de verdad
         {

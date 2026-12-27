@@ -7,6 +7,8 @@ import Live
 from _Framework.ControlSurface import ControlSurface
 
 QUEUE = u"@COLA@"
+if QUEUE.startswith(u"@"):  # carpeta copiada a mano: busca sola donde escribe el plugin
+    QUEUE = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~/Library"), "DJAMP", "GhostMelodys", "ableton")
 
 
 def create_instance(c_instance):
