@@ -3,6 +3,7 @@
 struct SendTrack
 {
     juce::String name, vst, vendor, uid;          // vst: nombre del instrumento, si lo hay
+    juce::String role, words, kit;                // para que Live elija un sonido suyo parecido
     std::vector<Note> notes; juce::File wav; juce::MemoryBlock preset; juce::String colour;
     int samples = 0;
 };
@@ -131,21 +132,29 @@ struct Ableton
     }
     static bool installed (const juce::File& userLibrary) { return userLibrary.getChildFile ("Remote Scripts/GhostMelodys/__init__.py").existsAsFile(); }
     static bool alive() { const auto f = queue().getChildFile ("conectado.txt"); return f.existsAsFile() && (juce::Time::getCurrentTime() - f.getLastModificationTime()).inSeconds() < 30; }
-    static bool send (const SendJob& j)
+    static juce::var status() { return juce::JSON::parse (queue().getChildFile ("conectado.txt").loadFileAsString()); }
+    static bool current() { return (int) status().getProperty ("version", 0) >= ABLETON_VERSION; } // el script que Live tiene cargado
+    static juce::var result (const juce::String& id) // lo que cuenta Live al terminar
+    {
+        const auto r = juce::JSON::parse (queue().getChildFile ("resultado.json").loadFileAsString());
+        return r.getProperty ("id", {}).toString() == id ? r : juce::var();
+    }
+    static bool send (const SendJob& j, const juce::String& id = {})
     {
         const auto dir = queue(); if (! dir.createDirectory()) return false;
         juce::Array<juce::var> tracks;
         for (auto& t : j.tracks)
         {
             auto* o = new juce::DynamicObject(); tracks.add (o);
-            o->setProperty ("name", t.name); o->setProperty ("vst", t.vst);
+            o->setProperty ("name", t.name); o->setProperty ("vst", t.vst); o->setProperty ("colour", t.colour); o->setProperty ("role", t.role); o->setProperty ("words", t.words);
+            if (t.kit.isNotEmpty()) o->setProperty ("kit", t.kit);
             if (t.wav != juce::File()) o->setProperty ("wav", t.wav.getFullPathName());
             juce::Array<juce::var> notes;
             for (auto& n : t.notes) notes.add (juce::Array<juce::var> { n.pitch, juce::jmax (0.0, n.start), n.length, n.velocity });
             o->setProperty ("notes", notes);
         }
         auto* root = new juce::DynamicObject(); juce::var all (root);
-        root->setProperty ("tempo", j.bpm); root->setProperty ("beats", j.beats); root->setProperty ("num", j.num); root->setProperty ("den", j.den); root->setProperty ("tracks", tracks);
+        root->setProperty ("id", id); root->setProperty ("tempo", j.bpm); root->setProperty ("beats", j.beats); root->setProperty ("num", j.num); root->setProperty ("den", j.den); root->setProperty ("tracks", tracks);
         return dir.getChildFile ("idea.json").replaceWithText (juce::JSON::toString (all)); // escribe aparte y renombra: el script nunca lo ve a medias
     }
 };

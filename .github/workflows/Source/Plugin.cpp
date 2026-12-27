@@ -333,10 +333,11 @@ public:
         return out;
     }
     // Prepara el envío: pistas con notas y audio en una carpeta temporal. midiToo = notas aunque no haya VST
-    SendJob makeJob (bool audioForAll, bool midiToo)
+    SendJob makeJob (bool audioForAll, bool midiToo, bool audioToo = true)
     {
         SendJob j; j.bpm = bpm; j.beats = loopLength (settings); j.rate = rateOr(); j.num = SIGS[settings.sig].num; j.den = SIGS[settings.sig].den;
-        const auto dir = juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("Ghost Melodys/" + juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H%M%S")); dir.createDirectory();
+        const auto dir = juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("Ghost Melodys/" + juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H%M%S")); if (audioToo) dir.createDirectory();
+        static const char* const ROLE[] = { "lead", "chords", "bass", "answer" };
         static const char* const COLOURS[] = { "#8fd0f7", "#e0a177", "#8f93f0", "#c3cfdd" };
         auto audio = [&] (int which, const juce::String& name, const char* colour) {
             const auto a = renderPart (which); if (a.getMagnitude (0, a.getNumSamples()) < 0.0005f) return;
@@ -351,11 +352,11 @@ public:
             const bool vst = s.vst != nullptr;
             if (midiToo)
             {
-                SendTrack t; t.name = U (PART_NAMES[i]) + (vst ? " - " + s.choice.name : juce::String (" (notas)")); t.notes = own; t.colour = COLOURS[i];
+                SendTrack t; t.name = U (PART_NAMES[i]) + (vst || ! audioToo ? " - " + s.name() : juce::String (" (notas)")); t.notes = own; t.role = ROLE[i]; t.words = PATCHES[s.patch].words; t.colour = COLOURS[i];
                 if (vst) { const auto d = s.vst->getPluginDescription(); t.vst = d.name; t.vendor = d.manufacturerName; PresetReader r; s.vst->getExtensions (r); t.preset = r.data; t.uid = r.uid(); }
                 j.tracks.push_back (t);
             }
-            if (audioForAll || ! vst) audio (i, U (PART_NAMES[i]) + " - " + s.name(), COLOURS[i]);
+            if (audioToo && (audioForAll || ! vst)) audio (i, U (PART_NAMES[i]) + " - " + s.name(), COLOURS[i]);
         }
         if (drum.on)
             for (int r = 0; r < DRUMS; ++r)
@@ -363,8 +364,8 @@ public:
                 std::vector<Note> hits; const int steps = juce::roundToInt (j.beats * 4);
                 for (int k = 0; k < steps; ++k) if (const int v = drumHit (drum, settings, r, settings.part == 1 ? k : k % (drum.steps * 2)); v > 0) hits.push_back ({ 5 + r, DRUM_NOTES[r], v, k * 0.25, 0.23 });
                 if (hits.empty()) continue;
-                if (midiToo) { SendTrack t; t.name = U (DRUM_NAMES[r]) + " (notas)"; t.notes = hits; t.colour = "#7f95af"; j.tracks.push_back (t); }
-                audio (4 + r, U (DRUM_NAMES[r]), "#7f95af");
+                if (midiToo) { SendTrack t; t.name = U (DRUM_NAMES[r]) + (audioToo ? " (notas)" : ""); t.notes = hits; t.kit = U (KITS[drum.kit].name); t.colour = "#7f95af"; j.tracks.push_back (t); }
+                if (audioToo) audio (4 + r, U (DRUM_NAMES[r]), "#7f95af");
             }
         return j;
     }

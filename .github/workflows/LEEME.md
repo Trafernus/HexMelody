@@ -36,7 +36,10 @@ instrumento. **Mi carpeta** arma el kit con tus muestras por su nombre (kick, sn
 - Si un VST cierra el programa al cargarse, no se vuelve a abrir. Para reintentarlo, bórralo de `vst_bloqueados.txt`.
 - **Enviar al DAW**:
   - Ableton Live: instala un conector la primera vez en la User Library que Live tenga configurada. Reinicia Live y elígelo en Preferencias > Link, Tempo y MIDI >
-    Superficie de control > GhostMelodys. Si no sale en la lista, usa "Reinstalar el conector" y elige esa carpeta. Las pistas de audio necesitan Live 12.0.5; Live abre tus VST con su sonido inicial.
+    Superficie de control > GhostMelodys. Si no sale en la lista, usa "Reinstalar el conector" y elige esa carpeta.
+    Después, **Crear pistas en Live** pone en el Arrangement una pista MIDI por parte, con sus notas y su instrumento: tu VST
+    (con su sonido inicial) o un sonido de Live parecido. Van detrás de lo que ya tengas. La flecha de al lado ofrece
+    pistas de audio con el sonido exacto (Live 12.0.5).
   - Bitwig, Studio One (6.5+) o Cubase 14: guarda un `.dawproject` con notas, VST con su sonido y audio.
   - Cualquier otro: carpeta con un WAV por pista y el MIDI.
 - El plugin tiene salidas separadas (melodía, acordes, bajo, contramelodía, batería) si las activas en el DAW.

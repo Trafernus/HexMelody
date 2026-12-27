@@ -1,5 +1,5 @@
 // Producción: el sonido de cada parte (propio o un VST del usuario), autoproducir y enviar al DAW
-class StudioView : public juce::Component
+class StudioView : public juce::Component, private juce::Timer
 {
 public:
     std::function<void (const juce::String&)> onStatus;
@@ -12,7 +12,8 @@ public:
         follow.onClick = [this] { proc.follow = follow.getToggleState(); if (proc.follow) proc.wearScene(); refresh(); };
         audio.setIcon (icon::grip); audio.setButtonText ("Arrastrar audio"); audio.setTooltip (U ("Un WAV por pista, con el sonido que oyes"));
         audio.makeAll = [this] { juce::StringArray f; const Busy busy; for (auto& t : proc.makeJob (true, false).tracks) f.add (t.wav.getFullPathName()); return f; };
-        send.setIcon (icon::right); send.setButtonText ("Enviar al DAW"); send.onClick = [this] { sendMenu(); };
+        send.setIcon (icon::right); send.setButtonText ("Enviar al DAW"); send.onClick = [this] { if (Ableton::alive()) deliver (1); else sendMenu(); };
+        more.setup (icon::down, U ("Más formas de enviar")); more.onClick = [this] { sendMenu(); }; addAndMakeVisible (more);
         for (auto* c : std::initializer_list<juce::Component*> { &go, &find, &follow, &audio, &send }) addAndMakeVisible (c);
         for (int i = 0; i < 5; ++i)
         {
@@ -26,7 +27,7 @@ public:
             for (auto* c : std::initializer_list<juce::Component*> { &r.sound, &r.window, &r.keep, &r.mute, &r.level }) addAndMakeVisible (c);
         }
         proc.onVstClosing = [this] (int part) { windows[(size_t) part] = nullptr; };
-        refresh();
+        refresh(); startTimer (700);
     }
     ~StudioView() override { proc.onVstClosing = nullptr; }
     void refresh()
@@ -40,6 +41,7 @@ public:
             r.level.set (i < 4 ? proc.slots[(size_t) i].gain : proc.drumGain, muted);
         }
         follow.setToggleState (proc.follow, juce::dontSendNotification);
+        timerCallback();
         repaint();
     }
     void resized() override
@@ -48,7 +50,7 @@ public:
         auto top = r.removeFromTop (36);
         go.setBounds (top.removeFromLeft (150)); top.removeFromLeft (10); find.setBounds (top.removeFromLeft (110)); follow.setBounds (top.removeFromRight (236));
         auto bottom = r.removeFromBottom (36);
-        audio.setBounds (bottom.removeFromLeft ((bottom.getWidth() - 10) / 2)); bottom.removeFromLeft (10); send.setBounds (bottom);
+        audio.setBounds (bottom.removeFromLeft ((bottom.getWidth() - 10) / 2)); bottom.removeFromLeft (10); more.setBounds (bottom.removeFromRight (36)); bottom.removeFromRight (4); send.setBounds (bottom);
         noteArea = r.removeFromBottom (72).reduced (0, 8); r.removeFromTop (12);
         const int h = juce::jmin (78, r.getHeight() / 5);
         for (auto& x : rows)
@@ -201,18 +203,24 @@ private:
     void sendMenu()
     {
         juce::PopupMenu m; m.setLookAndFeel (&getLookAndFeel());
-        m.addItem (1, "Ableton Live: crear las pistas"); m.addItem (4, "Ableton Live: reinstalar el conector..."); m.addItem (2, "Bitwig, Studio One o Cubase 14: proyecto con pistas..."); m.addItem (3, "Cualquier DAW: carpeta con audio y MIDI");
+        m.addItem (1, "Ableton Live: pistas MIDI con sus sintes"); m.addItem (5, "Ableton Live: pistas de audio"); m.addItem (4, "Ableton Live: reinstalar el conector..."); m.addItem (2, "Bitwig, Studio One o Cubase 14: proyecto con pistas..."); m.addItem (3, "Cualquier DAW: carpeta con audio y MIDI");
         juce::Component::SafePointer<StudioView> safe (this);
-        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&send), [safe] (int id) { if (safe != nullptr && id > 0) safe->deliver (id); });
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&more), [safe] (int id) { if (safe != nullptr && id > 0) safe->deliver (id); });
     }
     void deliver (int id)
     {
-        if (id == 1)
+        if (id == 1 || id == 5)
         {
             const auto lib = Ableton::scripts();
+            if (Ableton::alive()) // ya funciona: da igual en qué carpeta esté
+            {
+                if (Ableton::current()) { toAbleton (id == 5); return; }
+                if (! Ableton::installed (lib)) { askLibrary (lib); return; }
+                connect (lib); return; // Live tiene cargado un conector antiguo
+            }
             if (! lib.isDirectory()) { askLibrary (lib); return; }
             if (! Ableton::installed (lib)) { connect (lib); return; }
-            toAbleton(); return;
+            Ableton::install (lib); toAbleton (id == 5); return;
         }
         if (id == 4) { askLibrary (Ableton::scripts()); return; }
         if (id == 2)
@@ -243,14 +251,30 @@ private:
         Ableton::target (lib).revealToUser();
         tell (U ("Conector instalado en ") + Ableton::target (lib).getFullPathName() + U (". Cierra Live del todo, ábrelo y elige GhostMelodys en Superficie de control."));
     }
-    void toAbleton()
+    void toAbleton (bool asAudio)
     {
-        const Busy busy; const bool live = Ableton::alive();
-        if (! Ableton::send (proc.makeJob (true, true))) { tell ("No se pudo enviar"); return; }
-        tell (live ? U ("Enviado: Live está creando las pistas. Tus VST se abren con su sonido inicial; el audio trae el sonido elegido.")
+        const Busy busy; const bool live = Ableton::alive(); const auto id = juce::Uuid().toString();
+        if (! Ableton::send (asAudio ? proc.makeJob (true, false) : proc.makeJob (false, true, false), id)) { tell ("No se pudo enviar"); return; }
+        waiting = id; sentAt = juce::Time::getMillisecondCounter();
+        tell (live ? U ("Live está creando las pistas...")
                    : U ("Preparado, pero Live no contesta. Ábrelo y elige GhostMelodys en Preferencias > Link, Tempo y MIDI > Superficie de control: las pistas aparecerán solas."));
     }
+    void timerCallback() override
+    {
+        const bool live = Ableton::alive();
+        send.setButtonText (live ? "Crear pistas en Live" : "Enviar al DAW");
+        if (waiting.isEmpty()) return;
+        const auto r = Ableton::result (waiting);
+        if (r.isObject())
+        {
+            waiting = {}; const int n = r.getProperty ("tracks", 0), loaded = r.getProperty ("loaded", 0); juce::StringArray bad;
+            if (auto* e = r.getProperty ("errors", {}).getArray()) for (auto& x : *e) bad.add (x.toString());
+            tell ("Live: " + juce::String (n) + " pistas creadas" + (loaded > 0 ? ", " + juce::String (loaded) + " con instrumento" : juce::String()) + (bad.isEmpty() ? juce::String (". Dale al play.") : ". Avisos: " + bad.joinIntoString (" | ")));
+        }
+        else if (live && juce::Time::getMillisecondCounter() - sentAt > 90000) { waiting = {}; tell (U ("Live recibió la idea pero no terminó. Prueba otra vez con menos partes o reinicia Live.")); }
+    }
     HexProcessor& proc;
+    brand::Button more; juce::String waiting; juce::uint32 sentAt = 0;
     brand::Button go { brand::Button::filled }, find { brand::Button::quiet }, send { brand::Button::filled };
     DragButton audio { brand::Button::filled };
     juce::ToggleButton follow;

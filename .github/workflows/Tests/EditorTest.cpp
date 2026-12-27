@@ -224,7 +224,13 @@ int main (int argc, char** argv)
             auto write = [&] (const juce::File& f) { cfg.replaceWithText ("<?xml version=\"1.0\"?><Ableton><ContentLibrary><UserLibrary><LibraryProject Id=\"0\"><ProjectPath Value=\"" + f.getFullPathName() + "\"/></LibraryProject></UserLibrary></ContentLibrary></Ableton>"); return Ableton::fromConfig (cfg) == moved; };
             check (write (moved) && write (moved.getParentDirectory()) && Ableton::library (moved.getChildFile ("Remote Scripts")) == moved, "encuentra la User Library movida"); cfg.deleteFile();
         }
-        check (Ableton::install (out.getChildFile ("live")) && Ableton::send (job), "conector de Ableton");
+        {
+            const auto midiJob = p.makeJob (false, true, false); bool only = ! midiJob.tracks.empty(); for (auto& t : midiJob.tracks) only = only && t.wav == juce::File() && ! t.notes.empty() && (t.kit.isNotEmpty() || t.words.isNotEmpty());
+            check (only && Ableton::install (out.getChildFile ("live")) && Ableton::send (midiJob, "prueba"), "conector de Ableton: solo MIDI con sonido propuesto");
+            const auto q = Ableton::queue(); q.getChildFile ("conectado.txt").replaceWithText ("20"); check (Ableton::alive() && ! Ableton::current(), "reconoce un conector antiguo");
+            q.getChildFile ("conectado.txt").replaceWithText ("{\"version\": 2}"); studio->refresh(); check (Ableton::current() && find<juce::Button> (*ed, "Crear pistas en Live") != nullptr, "botón directo con Live conectado"); shot ("16-live");
+            q.getChildFile ("resultado.json").replaceWithText ("{\"id\": \"x\", \"tracks\": 3}"); check (Ableton::result ("x").isObject() && ! Ableton::result ("y").isObject(), "lee el resultado de Live"); q.getChildFile ("conectado.txt").deleteFile();
+        }
         if (const auto e = juce::SystemStats::getEnvironmentVariable ("GHOST_VST", {}); e.isNotEmpty()) // con un VST3 de verdad
         {
             check (studio->open (0, { "Prueba", e, {}, {}, {}, -1 }), "abre un VST3"); std::cout << "      " << p.slots[0].error << "\n"; shot ("15-vst");
