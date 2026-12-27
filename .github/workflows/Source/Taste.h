@@ -1,20 +1,77 @@
 // Patrones, presets y memoria de gustos (se guarda en la carpeta de usuario, compartida entre proyectos)
-struct Preset { const char* name; int key, scale, genre, mood, melType, chords, pattern, style, seed; };
-static const Preset PRESETS[] = {
-    { "Perreo nocturno",      4, 2, 2,  0, 5, 2, 1, 0, 4111 }, { "Reggaetón romántico",  9, 5, 0,  5, 0, 4, 2, 2, 7302 },
-    { "Trap oscuro",          1, 7, 3,  0, 6, 2, 6, 3, 1288 }, { "Dembow pegajoso",      7, 5, 1,  3, 5, 2, 3, 0, 9051 },
-    { "Verano urbano",        9, 5, 18, 4, 0, 4, 4, 4, 3377 }, { "Balada latina",        0, 0, 5,  5, 6, 4, 0, 5, 6120 },
-    { "Himno de festival",    5, 0, 16, 4, 3, 4, 2, 6, 2840 }, { "Melodic house hondo",  9, 5, 17, 1, 3, 4, 7, 0, 5594 },
-    { "Synthwave de autopista",6, 5, 14, 1, 4, 4, 8, 0, 8213 }, { "Tech house seco",     7, 2, 19, 3, 5, 1, 5, 10, 1776 } };
+struct Preset { const char *name, *group; int key, scale, genre, mood, motif, weird, prog, style, scene, seed; };
+static const Preset PRESETS[] = { // seguidos por grupo
+ { "Perreo nocturno", "Reggaetón y perreo", 4, 2, 2, 0, 2, 0, 0, 14, 4, 37 },
+ { "Reggaetón romántico", "Reggaetón y perreo", 9, 5, 0, 5, 0, 0, 0, 15, 21, 8510 },
+ { "Playa de noche", "Reggaetón y perreo", 5, 5, 0, 2, 6, 0, 16, 2, 2, 12395 },
+ { "Marea alta", "Reggaetón y perreo", 2, 5, 0, 7, 11, 0, 16, 13, 1, 6512 },
+ { "Columna de humo", "Reggaetón y perreo", 4, 5, 0, 1, 2, 0, 17, 12, 5, 7511 },
+ { "Neón y arena", "Reggaetón y perreo", 0, 5, 0, 3, 1, 0, 17, 0, 6, 12062 },
+ { "Vieja escuela", "Reggaetón y perreo", 10, 5, 0, 3, 7, 0, 0, 1, 4, 2257 },
+ { "Perreo sin luz", "Reggaetón y perreo", 1, 2, 2, 0, 8, 1, 20, 0, 4, 111 },
+ { "Último barco", "Reggaetón y perreo", 7, 5, 0, 1, 1, 0, 22, 2, 2, 1628 },
+ { "Dembow pegajoso", "Dembow y afro", 7, 5, 1, 3, 10, 0, 0, 16, 3, 2960 },
+ { "Barrio encendido", "Dembow y afro", 5, 5, 1, 3, 3, 0, 20, 0, 3, 9842 },
+ { "Afro de atardecer", "Dembow y afro", 6, 5, 7, 7, 11, 0, 16, 17, 2, 15244 },
+ { "Tambor de selva", "Dembow y afro", 9, 5, 7, 3, 12, 0, 0, 0, 12, 11174 },
+ { "Log drum party", "Dembow y afro", 0, 1, 7, 4, 1, 0, 0, 0, 13, 9213 },
+ { "Isla feliz", "Dembow y afro", 7, 0, 7, 4, 5, 0, 18, 17, 3, 10545 },
+ { "Verano urbano", "Urbano pop", 9, 5, 18, 4, 0, 0, 0, 4, 1, 888 },
+ { "Azotea a las 2", "Urbano pop", 11, 5, 18, 2, 6, 0, 17, 4, 6, 12025 },
+ { "Coro de coche", "Urbano pop", 2, 5, 18, 4, 9, 0, 16, 4, 7, 16021 },
+ { "Playa y despecho", "Urbano pop", 4, 5, 18, 1, 8, 0, 22, 4, 2, 14097 },
+ { "Ciudad mojada", "Urbano pop", 6, 5, 18, 1, 1, 0, 21, 0, 5, 7178 },
+ { "Trap oscuro", "Trap y drill", 1, 7, 3, 0, 4, 0, 0, 3, 14, 10249 },
+ { "Nube morada", "Trap y drill", 3, 5, 3, 6, 6, 0, 16, 3, 16, 4070 },
+ { "Flauta de lujo", "Trap y drill", 6, 7, 3, 2, 13, 0, 20, 3, 17, 7955 },
+ { "Arpa y dinero", "Trap y drill", 10, 5, 3, 2, 10, 0, 17, 3, 17, 7770 },
+ { "Drill de invierno", "Trap y drill", 0, 7, 4, 0, 7, 0, 0, 23, 15, 6216 },
+ { "Cuerdas al filo", "Trap y drill", 6, 5, 4, 0, 12, 0, 20, 23, 15, 37 },
+ { "Trap de consola", "Trap y drill", 8, 5, 3, 3, 12, 1, 0, 0, 18, 5587 },
+ { "Balada latina", "Pop", 0, 0, 5, 5, 4, 0, 0, 5, 22, 17723 },
+ { "Coro eterno", "Pop", 7, 0, 5, 4, 9, 0, 18, 0, 8, 14393 },
+ { "Vuelta a casa", "Pop", 9, 0, 5, 1, 1, 0, 17, 0, 19, 11137 },
+ { "Camino al sol", "Pop", 2, 0, 5, 4, 5, 0, 18, 0, 23, 6068 },
+ { "Baile triste", "Pop", 5, 1, 15, 1, 2, 0, 19, 0, 7, 6845 },
+ { "Estribillo de cristal", "Pop", 4, 5, 15, 4, 1, 0, 18, 22, 23, 7326 },
+ { "Himno de festival", "EDM y house", 5, 0, 16, 4, 9, 0, 0, 6, 8, 4514 },
+ { "Manos arriba", "EDM y house", 1, 5, 16, 4, 1, 0, 18, 6, 9, 5143 },
+ { "Amanecer eterno", "EDM y house", 11, 5, 16, 1, 9, 0, 18, 18, 11, 15836 },
+ { "Drop en espiral", "EDM y house", 6, 5, 16, 3, 3, 0, 21, 7, 9, 8584 },
+ { "Melodic house hondo", "EDM y house", 9, 5, 17, 1, 6, 0, 0, 20, 11, 11655 },
+ { "Casa de cristal", "EDM y house", 7, 5, 17, 6, 2, 0, 18, 19, 24, 9139 },
+ { "Tech house seco", "EDM y house", 7, 2, 19, 3, 7, 0, 0, 10, 10, 8399 },
+ { "Groove de las 4", "EDM y house", 9, 1, 19, 0, 2, 0, 0, 0, 10, 10397 },
+ { "Órgano de domingo", "EDM y house", 0, 1, 6, 4, 7, 0, 0, 0, 9, 16983 },
+ { "House de azotea", "EDM y house", 5, 1, 6, 2, 1, 0, 0, 0, 6, 5957 },
+ { "Bajo gigante", "EDM y house", 4, 2, 20, 0, 7, 0, 0, 0, 26, 4144 },
+ { "Synthwave de autopista", "Retro", 6, 5, 14, 1, 5, 0, 0, 0, 7, 15910 },
+ { "Neón 1986", "Retro", 9, 5, 14, 4, 1, 0, 18, 0, 23, 6290 },
+ { "Persecución", "Retro", 4, 5, 14, 3, 3, 0, 19, 0, 7, 9546 },
+ { "Lluvia en vinilo", "Suave y soul", 2, 1, 8, 7, 1, 0, 0, 24, 20, 13357 },
+ { "Cuarto con ventana", "Suave y soul", 5, 0, 8, 5, 4, 0, 0, 0, 19, 407 },
+ { "R&B a media luz", "Suave y soul", 10, 5, 9, 2, 13, 0, 16, 21, 21, 16650 },
+ { "Soul bajo el agua", "Suave y soul", 1, 5, 9, 6, 6, 1, 17, 0, 24, 11803 },
+ { "Bossa de ventana", "Suave y soul", 0, 0, 12, 5, 5, 0, 0, 0, 21, 9546 },
+ { "Jazz de madrugada", "Suave y soul", 7, 1, 11, 6, 12, 0, 0, 0, 20, 16132 },
+ { "Marciano perreando", "Raros", 4, 5, 0, 6, 2, 2, 16, 0, 25, 12136 },
+ { "Juguete roto", "Raros", 9, 5, 3, 6, 12, 2, 0, 0, 18, 14134 },
+ { "Reloj torcido", "Raros", 1, 5, 17, 6, 7, 2, 18, 0, 25, 12691 },
+ { "Sirena de neón", "Raros", 6, 5, 18, 6, 13, 2, 17, 0, 25, 3293 },
+ { "Selva eléctrica", "Raros", 11, 5, 7, 6, 10, 1, 16, 0, 12, 15022 },
+ { "Robot enamorado", "Raros", 3, 5, 15, 5, 8, 2, 18, 0, 18, 17834 },
+ { "Caja de música rota", "Raros", 0, 7, 3, 0, 10, 2, 20, 0, 14, 5920 },
+ { "Coro invertido", "Raros", 7, 0, 5, 6, 9, 1, 22, 0, 25, 17316 },
+ { "Fábrica bailable", "Raros", 5, 2, 19, 0, 3, 2, 0, 0, 26, 7807 } };
 
 inline void usePreset (HexProcessor& proc, const Preset& p)
 {
     Settings s;
-    s.key = p.key; s.scale = p.scale; s.genre = p.genre; s.mood = p.mood; s.melType = p.melType;
-    s.chords = p.chords; s.pattern = p.pattern; s.style = p.style; s.melSeed = p.seed; s.sig = GENRES[(size_t) p.genre].sig;
+    s.key = p.key; s.scale = p.scale; s.genre = p.genre; s.mood = p.mood; s.motif = p.motif; s.weird = p.weird;
+    s.prog = p.prog; s.style = p.style; s.scene = p.scene; s.melSeed = p.seed; s.sig = GENRES[(size_t) p.genre].sig;
     const auto& old = proc.settings; // el preset cambia la idea, no la estructura elegida
     s.part = old.part; s.song = old.song; s.songCount = old.songCount;
-    proc.apply (s);
+    proc.apply (s); proc.bpm = bpmOf (s); // si el DAW marca su tempo, manda él
 }
 
 struct Taste

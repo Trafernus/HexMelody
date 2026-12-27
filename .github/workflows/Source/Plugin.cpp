@@ -1,15 +1,22 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "DjampBrand.h"
 #include "Arranger.h"
+#include "Scenes.h"
 #include "Guide.h"
+#include "Sounds.h"
 #include "Drums.h"
-#include "Tones.h"
+#include "Host.h"
+#include "Export.h"
 
 class HexProcessor : public juce::AudioProcessor
 {
 public:
     HexProcessor() : AudioProcessor (BusesProperties().withInput ("Sidechain", juce::AudioChannelSet::stereo(), false)
-                                                       .withOutput ("Out", juce::AudioChannelSet::stereo(), true)) { apply (settings); }
+                                                       .withOutput ("Out", juce::AudioChannelSet::stereo(), true)
+                                                       .withOutput ("Melodia", juce::AudioChannelSet::stereo(), false).withOutput ("Acordes", juce::AudioChannelSet::stereo(), false)
+                                                       .withOutput ("Bajo", juce::AudioChannelSet::stereo(), false).withOutput ("Contramelodia", juce::AudioChannelSet::stereo(), false)
+                                                       .withOutput ("Bateria", juce::AudioChannelSet::stereo(), false)) { apply (settings); drum.on = false; }
+    ~HexProcessor() override { alive.reset(); }
 
     Settings settings;
     std::vector<Note> notes;
@@ -19,9 +26,12 @@ public:
 
     std::atomic<double> playPos { -1.0 };
     DrumState drum;
-    DrumSynth drumSynth;
+    DrumPlayer drumPlayer;
+    std::array<Slot, 4> slots;               // melodía, acordes, bajo y contramelodía
+    float drumGain = 1; bool drumMute = false;
+    bool follow = true;                      // los sonidos propios cambian solos con cada idea
     std::atomic<int> drumStep { -1 };
-    template <typename Fn> void editDrums (Fn&& fn) { const juce::SpinLock::ScopedLockType l (lock); fn (drum); }
+    template <typename Fn> void editDrums (Fn&& fn) { { const juce::SpinLock::ScopedLockType l (lock); fn (drum); } refreshBank(); }
     std::atomic<bool> capturing { false };
     std::vector<Note> take;
     bool takeAligned = false;
@@ -41,6 +51,7 @@ public:
     std::atomic<int> listenPos { -1 };
     bool isBusesLayoutSupported (const BusesLayout& l) const override
     {
+        for (int i = 1; i < l.outputBuses.size(); ++i) if (! l.outputBuses[i].isDisabled() && l.outputBuses[i] != juce::AudioChannelSet::stereo()) return false;
         return l.getMainOutputChannelSet() == juce::AudioChannelSet::stereo() && l.getMainInputChannelSet().size() <= 2;
     }
     int edited = 0; // bit por canal editado a mano
@@ -49,6 +60,7 @@ public:
     struct Hook { std::vector<Note> notes; int mask = 0; double beats = 0; } hook;
     Session session;
     std::atomic<double> seek { -1.0 }; // salto de la escucha, en negras
+    bool scaleOnly = false; // piano roll en modo escala
     double windowScale = 0; bool compact = false; // 0 = el último tamaño usado
 
     void apply (const Settings& s, int force = 30) // 30 = regenerar todas las partes
@@ -100,8 +112,7 @@ public:
         auto p = std::move (past.back()); past.pop_back();
         hook = p.hook;
         commit (p.s, std::move (p.notes), p.edited);
-        const juce::SpinLock::ScopedLockType l (lock);
-        drum = p.drum;
+        editDrums ([&] (DrumState& d) { d = p.drum; });
         return true;
     }
 
@@ -131,10 +142,25 @@ private:
     }
     void commit (const Settings& s, std::vector<Note> fresh, int mask)
     {
+        {
+            const juce::SpinLock::ScopedLockType l (lock);
+            edited = mask;
+            if (s.genre != drum.genre || s.sig != drum.sig) drum.load (s.genre, s.sig);
+            settings = s; notes.swap (fresh); flush = true;
+        }
+        refreshBank();
+        if (follow) wearScene();
+    }
+    void refreshBank() // prepara fuera del cerrojo y cambia de golpe
+    {
+        const double rate = getSampleRate();
+        if (rate <= 0) return;
+        juce::String key (rate); for (auto& t : drum.sample) for (int x : t) key << "," << x; for (auto& f : drum.file) key << "," << f;
+        if (key == bankKey) return;
+        bankKey = key;
+        auto fresh = DrumPlayer::build (drum.sample, drum.file, rate);
         const juce::SpinLock::ScopedLockType l (lock);
-        edited = mask;
-        if (s.genre != drum.genre || s.sig != drum.sig) drum.load (s.genre, s.sig);
-        settings = s; notes.swap (fresh); flush = true;
+        drumPlayer.stop(); drumPlayer.bank.swap (fresh);
     }
 public:
 
@@ -169,13 +195,13 @@ public:
                 hostPlays = pos->getIsPlaying();
             }
 
+        const int n = audio.getNumSamples();
         const bool playing = (hostPlays || preview) && ! capturing;
         if (flush || (wasPlaying && ! playing)) { silence (midi); flush = false; }
         wasPlaying = playing;
-        if (capturing) record (midi, audio.getNumSamples(), hostPlays, ppq);
-        if (! playing) { internal = 0; playPos = -1.0; drumStep = -1; tones.render (audio, getSampleRate()); return; }
+        if (capturing) record (midi, n, hostPlays, ppq);
+        if (! playing) { internal = 0; playPos = -1.0; drumStep = -1; mix (audio); return; }
 
-        const int n = audio.getNumSamples();
         const double perSample = bpm / 60.0 / getSampleRate(), block = n * perSample, len = loopLength (settings);
         if (const double to = seek.exchange (-1.0); to >= 0 && ! hostPlays) { internal = to; silence (midi); }
         const double now = hostPlays ? ppq : internal;
@@ -187,22 +213,22 @@ public:
         {
             const double pos = juce::jmax (0.0, now);
             const int total = juce::jmax (1, juce::roundToInt (len * 4));
-            drumStep = (int) (pos * 4) % (drum.steps * 2);
+            drumStep = (int) (pos * 4) % (settings.part == 1 ? total : drum.steps * 2);
             for (juce::int64 k = (juce::int64) std::ceil (pos * 4 - 1e-7); k * 0.25 < pos + block - 1e-7; ++k)
             {
                 const int at = juce::jlimit (0, n - 1, (int) ((k * 0.25 - pos) / perSample));
                 const int step = settings.part == 1 ? (int) (k % total) : (int) (k % (drum.steps * 2));
-                for (int r = 0; r < 6; ++r)
-                    if (drumHit (drum, settings, r, step))
+                Block b; const int which = drumPattern (drum, settings, step, b);
+                for (int r = 0; r < DRUMS; ++r)
+                    if (const int v = drumHit (drum, settings, r, step); v > 0)
                     {
-                        midi.addEvent (juce::MidiMessage::noteOn (10, DRUM_NOTES[r], (juce::uint8) (k % 4 == 0 ? 112 : 88)), at);
+                        midi.addEvent (juce::MidiMessage::noteOn (10, DRUM_NOTES[r], (juce::uint8) v), at);
                         midi.addEvent (juce::MidiMessage::noteOff (10, DRUM_NOTES[r]), juce::jmin (n - 1, at + 1));
-                        drumSynth.wait[r] = at;
+                        drumPlayer.hit (which, r, v, at);
                     }
             }
         }
         else drumStep = -1;
-        drumSynth.render (audio, getSampleRate());
 
         auto offset = [&] (double t) { double d = std::fmod (t - now, len); return d < 0 ? d + len : d; };
         for (const bool on : { false, true }) // primero note-off
@@ -213,10 +239,134 @@ public:
                 const int at = juce::jlimit (0, n - 1, (int) (d / perSample));
                 midi.addEvent (on ? juce::MidiMessage::noteOn (nt.channel, nt.pitch, (juce::uint8) nt.velocity)
                                   : juce::MidiMessage::noteOff (nt.channel, nt.pitch), at);
-                if (on) tones.noteOn (nt.channel, nt.pitch, nt.velocity, at); else tones.noteOff (nt.channel, nt.pitch);
+                auto& slot = slots[(size_t) nt.channel - 1];
+                if (on) slot.on (nt.pitch, nt.velocity, at); else slot.off (nt.pitch, at);
             }
+        mix (audio);
+    }
 
-        tones.render (audio, getSampleRate());
+    //============================== producción
+    void wearScene() // pone los sonidos propios de la escena; no toca las partes con un VST
+    {
+        const auto& scene = SCENES[sceneOf (settings)];
+        const char* const want[] = { scene.lead, scene.chords, scene.bass, scene.answer };
+        for (size_t i = 0; i < 4; ++i) if (slots[i].choice.plugin.isEmpty()) setPatch ((int) i, patchNamed (want[i]));
+    }
+    void setPatch (int part, int patch) { const juce::SpinLock::ScopedLockType l (lock); auto& s = slots[(size_t) part]; s.patch = patch; s.synth.setPatch (patch); }
+    void useOwn (int part, int patch) // vuelve a un sonido propio
+    {
+        swapVst (part, {}, {}); slots[(size_t) part].error = {}; setPatch (part, patch);
+    }
+    bool useVst (int part, const Choice& c) // abre el VST; si falla se queda el sonido propio
+    {
+        auto& s = slots[(size_t) part];
+        if (s.vst != nullptr && s.choice.plugin == c.plugin) { Library::apply (*s.vst, c); s.choice = c; s.error = {}; return true; }
+        juce::String error;
+        auto made = Library::open (c.plugin, c.xml, rateOr(), juce::jmax (64, getBlockSize()), error);
+        const bool ok = made != nullptr;
+        if (ok) { Library::notePrograms (*made, c.plugin); made->setPlayHead (getPlayHead()); Library::apply (*made, c); }
+        swapVst (part, std::move (made), ok ? c : keepMissing ? c : Choice());
+        s.error = ok ? juce::String() : juce::File::createFileWithoutCheckingPath (c.plugin).getFileNameWithoutExtension() + ": " + (error.isEmpty() ? juce::String ("no se pudo abrir") : error);
+        return ok;
+    }
+    // Un sonido para cada parte según la escena: primero los del usuario que se parezcan, si no los propios
+    void autoProduce (Library& lib, bool mine)
+    {
+        const auto& scene = SCENES[sceneOf (settings)];
+        const char* const want[] = { scene.lead, scene.chords, scene.bass, scene.answer };
+        Dice d (juce::Random::getSystemRandom().nextInt64());
+        for (int i = 0; i < 4; ++i)
+        {
+            const int patch = patchNamed (want[i]); Choice c;
+            if (mine && lib.pick (i + 1, PATCHES[patch].words, d, c)) { setPatch (i, patch); if (useVst (i, c)) continue; }
+            const auto error = slots[(size_t) i].error; useOwn (i, patch); slots[(size_t) i].error = error;
+        }
+        editDrums ([] (DrumState& x) { x.on = true; });
+    }
+
+    //============================== audio por pistas
+    double rateOr() const { return getSampleRate() > 0 ? getSampleRate() : 44100.0; }
+    // Una parte (0-3) o una pieza de batería (4 + pieza), a la velocidad que dé el equipo. El loop sale cerrado: su cola vuelve al principio
+    juce::AudioBuffer<float> renderPart (int which)
+    {
+        const double rate = rateOr(), len = loopLength (settings), perSample = bpm / 60.0 / rate;
+        const int body = juce::roundToInt (len / perSample), tail = (int) (rate * 3), chunk = juce::jmax (64, juce::jmin (512, getBlockSize() > 0 ? getBlockSize() : 512));
+        const bool loop = settings.part != 1;
+        juce::AudioBuffer<float> out (2, body + tail); out.clear();
+        const juce::SpinLock::ScopedLockType l (lock); // el directo calla mientras tanto
+        if (which < 4)
+        {
+            auto& slot = slots[(size_t) which];
+            auto own = std::make_unique<PartSynth>(); own->prepare (rate); own->setPatch (slot.patch);
+            juce::AudioBuffer<float> a (juce::jmax (2, slot.audio.getNumChannels()), chunk); juce::MidiBuffer m;
+            slot.allOff(); if (slot.vst != nullptr) { slot.vst->setNonRealtime (true); slot.vst->reset(); }
+            for (int at = 0; at < body + tail; at += chunk)
+            {
+                const int n = juce::jmin (chunk, body + tail - at); m.clear(); a.clear();
+                for (const bool on : { false, true })
+                    for (auto& x : notes)
+                    {
+                        if (x.channel != which + 1) continue;
+                        const int when = juce::roundToInt ((on ? juce::jmax (0.0, x.start) : juce::jmin (len, x.start + x.length)) / perSample) - at;
+                        if (when >= 0 && when < n) m.addEvent (on ? juce::MidiMessage::noteOn (1, x.pitch, (juce::uint8) x.velocity) : juce::MidiMessage::noteOff (1, x.pitch), when);
+                    }
+                if (slot.vst != nullptr) { juce::AudioBuffer<float> v (a.getArrayOfWritePointers(), a.getNumChannels(), n); slot.vst->processBlock (v, m); if (slot.vst->getTotalNumOutputChannels() == 1) a.copyFrom (1, 0, a, 0, 0, n); }
+                else own->render (a.getWritePointer (0), a.getWritePointer (1), n, m, bpm);
+                for (int c = 0; c < 2; ++c) out.addFrom (c, at, a, c, 0, n, slot.gain);
+            }
+            if (slot.vst != nullptr) { slot.vst->reset(); slot.vst->setNonRealtime (false); }
+        }
+        else
+        {
+            drumPlayer.stop();
+            const int steps = juce::roundToInt (len * 4);
+            for (int k = 0; k < steps; ++k)
+            {
+                const int at = juce::roundToInt (k * 0.25 / perSample), n = (k + 1 == steps ? body + tail : juce::roundToInt ((k + 1) * 0.25 / perSample)) - at;
+                Block b; const int step = settings.part == 1 ? k : k % (drum.steps * 2), pattern = drumPattern (drum, settings, step, b);
+                if (const int v = drumHit (drum, settings, which - 4, step); v > 0) drumPlayer.hit (pattern, which - 4, v, 0);
+                drumPlayer.render (out.getWritePointer (0, at), out.getWritePointer (1, at), n);
+            }
+            drumPlayer.stop(); out.applyGain (drumGain);
+        }
+        if (loop) { for (int c = 0; c < 2; ++c) out.addFrom (c, 0, out, c, body, juce::jmin (tail, body)); out.setSize (2, body, true); }
+        return out;
+    }
+    // Prepara el envío: pistas con notas y audio en una carpeta temporal. midiToo = notas aunque no haya VST
+    SendJob makeJob (bool audioForAll, bool midiToo)
+    {
+        SendJob j; j.bpm = bpm; j.beats = loopLength (settings); j.rate = rateOr(); j.num = SIGS[settings.sig].num; j.den = SIGS[settings.sig].den;
+        const auto dir = juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("Ghost Melodys/" + juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H%M%S")); dir.createDirectory();
+        static const char* const COLOURS[] = { "#8fd0f7", "#e0a177", "#8f93f0", "#c3cfdd" };
+        auto audio = [&] (int which, const juce::String& name, const char* colour) {
+            const auto a = renderPart (which); if (a.getMagnitude (0, a.getNumSamples()) < 0.0005f) return;
+            SendTrack t; t.name = name; t.colour = colour; t.samples = a.getNumSamples(); t.wav = dir.getChildFile (juce::File::createLegalFileName (name) + ".wav");
+            if (writeWav (t.wav, a, j.rate)) j.tracks.push_back (t);
+        };
+        for (int i = 0; i < 4; ++i)
+        {
+            auto& s = slots[(size_t) i]; std::vector<Note> own;
+            for (auto& n : notes) if (n.channel == i + 1) own.push_back (n);
+            if (own.empty()) continue;
+            const bool vst = s.vst != nullptr;
+            if (midiToo)
+            {
+                SendTrack t; t.name = U (PART_NAMES[i]) + (vst ? " - " + s.choice.name : juce::String (" (notas)")); t.notes = own; t.colour = COLOURS[i];
+                if (vst) { const auto d = s.vst->getPluginDescription(); t.vst = d.name; t.vendor = d.manufacturerName; PresetReader r; s.vst->getExtensions (r); t.preset = r.data; t.uid = r.uid(); }
+                j.tracks.push_back (t);
+            }
+            if (audioForAll || ! vst) audio (i, U (PART_NAMES[i]) + " - " + s.name(), COLOURS[i]);
+        }
+        if (drum.on)
+            for (int r = 0; r < DRUMS; ++r)
+            {
+                std::vector<Note> hits; const int steps = juce::roundToInt (j.beats * 4);
+                for (int k = 0; k < steps; ++k) if (const int v = drumHit (drum, settings, r, settings.part == 1 ? k : k % (drum.steps * 2)); v > 0) hits.push_back ({ 5 + r, DRUM_NOTES[r], v, k * 0.25, 0.23 });
+                if (hits.empty()) continue;
+                if (midiToo) { SendTrack t; t.name = U (DRUM_NAMES[r]) + " (notas)"; t.notes = hits; t.colour = "#7f95af"; j.tracks.push_back (t); }
+                audio (4 + r, U (DRUM_NAMES[r]), "#7f95af");
+            }
+        return j;
     }
 
     // 0 = todas las pistas, con la batería si está activa. from y to en negras (to < 0 = hasta el final)
@@ -247,7 +397,7 @@ public:
             track.addEvent (juce::MidiMessage::endOfTrack(), (to - from) * 960);
             track.sort(); track.updateMatchedPairs(); mf.addTrack (track);
         }
-        if (channel == 0 && drum.on) mf.addTrack (drumTrack (drum, settings, from, to));
+        if (channel == 0 && drum.on) for (auto& track : drumTracks (drum, settings, from, to)) mf.addTrack (track);
         file.deleteFile();
         if (auto out = file.createOutputStream()) mf.writeTo (*out);
         return file;
@@ -261,10 +411,26 @@ public:
         o.writeInt (edited); writeNotes (o, notes); // siempre: el motor puede cambiar entre versiones
         o.writeInt (s.pattern);
         o.writeInt (drum.on ? 1 : 0);
-        for (auto r : drum.rows) o.writeInt64 ((juce::int64) r);
+        for (int r = 0; r < 6; ++r) o.writeInt64 ((juce::int64) drum.rows[1][r]); // lo que leían las versiones anteriores
         o.writeInt (STATE_2); o.writeString (writeSong (s));
         o.writeInt (hook.mask); o.writeDouble (hook.beats); writeNotes (o, hook.notes);
         o.writeDouble (windowScale); o.writeBool (compact);
+        juce::XmlElement x ("PRODUCCION"); // lo nuevo, en texto: admite añadidos sin romper lo guardado
+        x.setAttribute ("sigue", follow); x.setAttribute ("soloEscala", scaleOnly); x.setAttribute ("bateria", drumGain); x.setAttribute ("silencioBateria", drumMute);
+        for (auto& slot : slots)
+        {
+            const auto c = slot.stored(); auto* e = x.createNewChildElement ("PARTE");
+            e->setAttribute ("propio", slot.patch); e->setAttribute ("nivel", slot.gain); e->setAttribute ("silencio", slot.mute);
+            if (c.plugin.isNotEmpty()) { e->setAttribute ("name", c.name); e->setAttribute ("path", c.plugin); e->setAttribute ("desc", c.xml); e->setAttribute ("state", c.state); }
+        }
+        auto* d = x.createNewChildElement ("BATERIA"); d->setAttribute ("kit", drum.kit); d->setAttribute ("tab", drum.tab);
+        for (int r = 0; r < DRUMS; ++r)
+        {
+            auto* e = d->createNewChildElement ("PIEZA");
+            for (int k = 0; k < 2; ++k) { e->setAttribute ("patron" + juce::String (k), juce::String ((juce::int64) drum.rows[k][r])); e->setAttribute ("muestra" + juce::String (k), drum.sample[k][r]); }
+            e->setAttribute ("archivo", drum.file[r]);
+        }
+        o.writeInt (STATE_3); o.writeString (x.toString (juce::XmlElement::TextFormat().singleLine()));
     }
     void setStateInformation (const void* data, int size) override
     {
@@ -278,20 +444,23 @@ public:
         const bool drums = ! in.isExhausted(); // los más antiguos no traen batería
         bool on = false; uint64_t rows[6] {};
         if (drums) { on = in.readInt() != 0; for (auto& r : rows) r = (uint64_t) in.readInt64(); }
-        Hook h;
+        Hook h; std::unique_ptr<juce::XmlElement> more;
         if (! in.isExhausted() && in.readInt() == STATE_2)
         {
             readSong (s, in.readString());
             h.mask = in.readInt() & 30; h.beats = in.readDouble(); h.notes = readNotes (in);
             windowScale = juce::jlimit (0.0, 2.0, in.readDouble()); compact = in.readBool();
+            if (! in.isExhausted() && in.readInt() == STATE_3) more = juce::parseXML (in.readString());
         }
         else { s.songCount = 6; s.song = { { 1, 2, 3, 4, 5, 4 } }; } // la única estructura que había
         clamp (s);
         hook = h;
         if (saved.empty()) saved = compose (s);
+        follow = more != nullptr && more->getBoolAttribute ("sigue"); // un proyecto antiguo conserva su sonido
         commit (s, std::move (saved), mask);
         past.clear();
-        if (drums) editDrums ([&] (DrumState& d) { d.on = on; std::copy (rows, rows + 6, d.rows); });
+        if (drums) editDrums ([&] (DrumState& d) { d.on = on; for (auto& t : d.rows) { std::copy (rows, rows + 6, t); t[6] = t[7] = 0; } });
+        if (more != nullptr) readProduction (*more);
     }
     static juce::String writeSong (const Settings& s) // estructura y acordes propios, en texto
     {
@@ -299,24 +468,35 @@ public:
         for (int i = 0; i < s.songCount; ++i) t << (int) s.song[(size_t) i] << ",";
         t << "/";
         for (int i = 0; i < s.planCount; ++i) t << (int) s.plan[(size_t) i] << ",";
+        t << "/" << s.motif << "," << s.weird << "," << s.scene;
         return t;
     }
     static void readSong (Settings& s, const juce::String& t)
     {
-        auto song = juce::StringArray::fromTokens (t.upToFirstOccurrenceOf ("/", false, false), ",", ""), plan = juce::StringArray::fromTokens (t.fromFirstOccurrenceOf ("/", false, false), ",", "");
+        auto song = juce::StringArray::fromTokens (t.upToFirstOccurrenceOf ("/", false, false), ",", ""), rest = juce::StringArray::fromTokens (t.fromFirstOccurrenceOf ("/", false, false), "/", "");
+        auto plan = juce::StringArray::fromTokens (rest[0], ",", "");
+        const auto extra = juce::StringArray::fromTokens (rest[1], ",", ""); // vacío en proyectos anteriores
         song.removeEmptyStrings(); plan.removeEmptyStrings();
         if (! song.isEmpty()) s.songCount = juce::jmin (song.size(), (int) s.song.size());
         for (int i = 0; i < juce::jmin (song.size(), (int) s.song.size()); ++i) s.song[(size_t) i] = (uint8_t) juce::jlimit (0, 255, song[i].getIntValue());
         s.planCount = juce::jmin (plan.size(), (int) s.plan.size());
         for (int i = 0; i < s.planCount; ++i) s.plan[(size_t) i] = (int8_t) juce::jlimit (0, 6, plan[i].getIntValue());
+        s.motif = juce::jlimit (0, (int) MOTIFS.size() - 1, extra[0].getIntValue()); s.weird = juce::jlimit (0, 2, extra[1].getIntValue());
+        s.scene = juce::jlimit (0, SCENE_COUNT, extra[2].getIntValue());
     }
 
     const juce::String getName() const override { return "Ghost Melody's"; }
-    void prepareToPlay (double rate, int) override { listenPos = -1; heardAudio.assign ((size_t) (rate * 5.0), 0.0f); }
+    void prepareToPlay (double rate, int block) override
+    {
+        listenPos = -1; heardAudio.assign ((size_t) (rate * 5.0), 0.0f);
+        { const juce::SpinLock::ScopedLockType l (lock); for (auto& s : slots) s.prepare (rate, block); drumAudio.setSize (2, block); }
+        refreshBank();
+    }
     void releaseResources() override {}
+    std::function<void (int)> onVstClosing;
     bool acceptsMidi() const override { return true; }
     bool producesMidi() const override { return true; }
-    double getTailLengthSeconds() const override { return 0; }
+    double getTailLengthSeconds() const override { return 3; }
     int getNumPrograms() override { return 1; }
     int getCurrentProgram() override { return 0; }
     void setCurrentProgram (int) override {}
@@ -341,7 +521,65 @@ public:
         for (auto& b : s.song) if (b % 16 < 1 || b % 16 >= secTypes) b = secVerse;
     }
 private:
-    static constexpr int STATE_2 = 0x474d3032;
+    void readProduction (const juce::XmlElement& x)
+    {
+        drumGain = juce::jlimit (0.0f, 2.0f, (float) x.getDoubleAttribute ("bateria", 1)); drumMute = x.getBoolAttribute ("silencioBateria"); scaleOnly = x.getBoolAttribute ("soloEscala");
+        int part = 0;
+        for (auto* e : x.getChildWithTagNameIterator ("PARTE"))
+        {
+            if (part >= 4) break;
+            auto& slot = slots[(size_t) part];
+            slot.gain = juce::jlimit (0.0f, 2.0f, (float) e->getDoubleAttribute ("nivel", 1)); slot.mute = e->getBoolAttribute ("silencio");
+            setPatch (part, juce::jlimit (0, PATCH_COUNT - 1, e->getIntAttribute ("propio")));
+            Choice c; c.name = e->getStringAttribute ("name"); c.plugin = e->getStringAttribute ("path"); c.xml = e->getStringAttribute ("desc"); c.state = e->getStringAttribute ("state");
+            if (c.plugin.isEmpty()) swapVst (part, {}, {});
+            else
+            {
+                { const juce::SpinLock::ScopedLockType l (lock); slot.choice = c; } // aunque falte el VST, el proyecto no lo pierde
+                juce::MessageManager::callAsync ([this, part, c, w = std::weak_ptr<int> (alive)] { if (! w.expired()) { keepMissing = true; useVst (part, c); keepMissing = false; } });
+            }
+            ++part;
+        }
+        if (auto* d = x.getChildByName ("BATERIA"))
+            editDrums ([&] (DrumState& s) {
+                s.kit = juce::jlimit (0, KIT_COUNT - 1, d->getIntAttribute ("kit")); s.tab = d->getIntAttribute ("tab", 1) == 0 ? 0 : 1; int r = 0;
+                for (auto* e : d->getChildIterator())
+                {
+                    if (r >= DRUMS) break;
+                    for (int k = 0; k < 2; ++k) { s.rows[k][r] = (uint64_t) e->getStringAttribute ("patron" + juce::String (k)).getLargeIntValue(); s.sample[k][r] = e->getIntAttribute ("muestra" + juce::String (k)); }
+                    s.file[r++] = e->getStringAttribute ("archivo");
+                }
+            });
+    }
+    void swapVst (int part, std::unique_ptr<juce::AudioPluginInstance> fresh, const Choice& c)
+    {
+        auto& s = slots[(size_t) part];
+        if (onVstClosing) onVstClosing (part); // su ventana se cierra antes que él
+        const juce::SpinLock::ScopedLockType l (lock);
+        s.allOff(); s.midi.clear(); s.vst.swap (fresh); s.choice = c; s.size (juce::jmax (64, getBlockSize()));
+    } // el anterior se destruye aquí, ya sin el cerrojo
+    void mix (juce::AudioBuffer<float>& audio) // cada parte a su salida propia si el DAW la activó; si no, a la general
+    {
+        const int n = audio.getNumSamples();
+        auto main = getBusBuffer (audio, false, 0);
+        auto target = [&] (int part) { auto* bus = getBus (false, 1 + part); return bus != nullptr && bus->isEnabled() ? getBusBuffer (audio, false, 1 + part) : main; };
+        for (int i = 0; i < 4; ++i)
+        {
+            auto& s = slots[(size_t) i];
+            s.render (n, bpm);
+            if (s.mute) continue;
+            auto to = target (i);
+            for (int c = 0; c < juce::jmin (2, to.getNumChannels()); ++c) to.addFrom (c, 0, s.audio, c, 0, n, s.gain);
+        }
+        drumAudio.setSize (2, n, false, false, true); drumAudio.clear();
+        drumPlayer.render (drumAudio.getWritePointer (0), drumAudio.getWritePointer (1), n);
+        if (drumMute) return;
+        auto to = target (4);
+        for (int c = 0; c < juce::jmin (2, to.getNumChannels()); ++c) to.addFrom (c, 0, drumAudio, c, 0, n, drumGain);
+    }
+    std::shared_ptr<int> alive = std::make_shared<int> (0);
+    bool keepMissing = false; juce::String bankKey; juce::AudioBuffer<float> drumAudio;
+    static constexpr int STATE_2 = 0x474d3032, STATE_3 = 0x474d3033;
     static void writeNotes (juce::OutputStream& o, const std::vector<Note>& v)
     {
         o.writeInt ((int) v.size());
@@ -372,8 +610,8 @@ private:
             const int p = m.getNoteNumber();
             const double when = from + meta.samplePosition * perSample;
             out.addEvent (m, meta.samplePosition);
-            if (m.isNoteOn()) { opened[p] = when; tones.noteOn (1, p, m.getVelocity(), meta.samplePosition); continue; }
-            tones.noteOff (1, p);
+            if (m.isNoteOn()) { opened[p] = when; slots[0].on (p, m.getVelocity(), meta.samplePosition); continue; }
+            slots[0].off (p, meta.samplePosition);
             if (opened[p] >= 0 && take.size() < 2000) take.push_back ({ 1, p, 96, opened[p], juce::jmax (0.05, when - opened[p]) });
             opened[p] = -1.0;
         }
@@ -383,25 +621,25 @@ private:
     void silence (juce::MidiBuffer& m)
     {
         for (int c = 1; c <= 4; ++c) m.addEvent (juce::MidiMessage::allNotesOff (c), 0);
-        tones.allOff();
+        for (auto& s : slots) s.allOff();
     }
     juce::SpinLock lock;
     bool flush = false, wasPlaying = false;
     double internal = 0;
-    ToneSynth tones;
 };
 
 struct DragButton : brand::Button
 {
     using brand::Button::Button;
     std::function<juce::File()> make;
+    std::function<juce::StringArray()> makeAll; // varios archivos a la vez
     bool dragging = false;
     void mouseDown (const juce::MouseEvent& e) override { dragging = false; brand::Button::mouseDown (e); }
     void mouseDrag (const juce::MouseEvent&) override
     {
         if (dragging) return;
         dragging = true;
-        juce::DragAndDropContainer::performExternalDragDropOfFiles (juce::StringArray (make().getFullPathName()), false, this);
+        juce::DragAndDropContainer::performExternalDragDropOfFiles (makeAll ? makeAll() : juce::StringArray (make().getFullPathName()), false, this);
     }
 };
 
@@ -411,6 +649,7 @@ struct DragButton : brand::Button
 #include "DrumUI.h"
 #include "Capture.h"
 #include "FxUI.h"
+#include "StudioUI.h"
 
 // Panel flotante de ajustes. Un clic fuera lo cierra.
 class SettingsPanel : public juce::Component
@@ -469,7 +708,7 @@ public:
     std::function<void (bool)> onCompact;   // pedir vista compacta o completa
     std::function<void (double)> onScale;   // pedir un tamaño
 
-    explicit MainView (HexProcessor& p) : proc (p), song (p), roll (p), drums (p), fx (p),
+    explicit MainView (HexProcessor& p) : proc (p), song (p), roll (p), drums (p), studio (p), fx (p),
         cards { { p, 1, "Melodía" }, { p, 2, "Acordes" }, { p, 3, "Bajo" } }
     {
         setLookAndFeel (&look);
@@ -488,14 +727,14 @@ public:
         gen.setButtonText ("Generar"); gen.setTooltip (U ("Nueva melodía, acordes y bajo")); gen.onClick = [this] { change (4); };
         capture.setup (icon::record, U ("Capturar lo que tocas en esta pista")); capture.onClick = [this] { toggleCapture(); };
         suggest.setup (icon::spark, "Sugerencias para lo capturado"); suggest.onClick = [this] { suggestions(); };
-        views[0].setup (icon::notes, U ("Melodía, acordes y bajo")); views[1].setup (icon::grid, "Drum Machine"); views[2].setup (icon::wave, "Sonido y FX");
-        for (int i = 0; i < 3; ++i) { views[i].onClick = [this, i] { showView (i); }; addAndMakeVisible (views[i]); }
+        views[0].setup (icon::notes, U ("Melodía, acordes y bajo")); views[1].setup (icon::grid, "Drum Machine"); views[2].setup (icon::layers, U ("Producción: sonidos y envío al DAW")); views[3].setup (icon::wave, "Sonido y FX");
+        for (int i = 0; i < 4; ++i) { views[i].onClick = [this, i] { showView (i == 3 ? 4 : i); }; addAndMakeVisible (views[i]); }
         gear.setup (icon::sliders, "Ajustes"); gear.onClick = [this] { openSettings (! settings.isVisible()); };
         for (auto* c : std::initializer_list<juce::Component*> { &play, &previous, &browser, &following, &like, &dislike, &gen, &back, &capture, &gear, &small }) addAndMakeVisible (c);
         addChildComponent (suggest);
 
         // Centro
-        addAndMakeVisible (song); addAndMakeVisible (roll); addChildComponent (drums);
+        addAndMakeVisible (song); addAndMakeVisible (roll); addChildComponent (drums); addChildComponent (studio);
         song.onChange = [this] (const Settings& s, const std::vector<int>& from) { proc.remember(); proc.rearrange (s, from); modified = true; roll.fit(); show(); };
         song.onGo = [this] (double beat) { roll.goTo (beat); proc.seek = beat; };
         song.onStatus = [this] (const juce::String& t) { say (t); };
@@ -504,6 +743,7 @@ public:
         info.setMultiLine (true); info.setReadOnly (true); info.setFont (bodyFont (14)); info.setLineSpacing (1.15f); addChildComponent (info);
         roll.onEdit = [this] { modified = true; refreshTitle(); repaintParts(); };
         drums.onStatus = [this] (const juce::String& s) { say (s); };
+        studio.onStatus = [this] (const juce::String& s) { say (s); };
         fx.onMelody = [this] (const Sound& sound) {
             Settings s = proc.settings;
             s.melType = sound.melType; s.bassType = sound.bassType; s.lift = sound.lift; s.energy = sound.energy;
@@ -515,12 +755,22 @@ public:
         for (auto& g : GENRES) genre.addItem (U (g.name), genre.getNumItems() + 1);
         for (auto& m : MOODS) mood.addItem (U (m.name), mood.getNumItems() + 1);
         genre.setTitle (U ("Género")); mood.setTitle (U ("Ánimo"));
-        addAndMakeVisible (genre); addAndMakeVisible (mood);
+        for (auto& m : MOTIFS) motif.addItem (U (m.name), motif.getNumItems() + 1);
+        weird.addItemList ({ "Normal", "Raro", "Muy raro" }, 1);
+        scene.addItem (U ("Automática"), 1);
+        for (auto& x : SCENES) scene.addItem (U (x.name), scene.getNumItems() + 1);
+        motif.setTitle ("Motivo"); weird.setTitle ("Rareza"); scene.setTitle ("Escena");
+        motif.setTooltip (U ("Qué hace la melodía")); scene.setTooltip (U ("La dirección creativa: decide los sonidos"));
+        weird.setTooltip (U ("Rompe reglas a propósito, sin perder el gancho"));
+        for (auto* c : { &genre, &mood, &motif, &weird, &scene }) addAndMakeVisible (*c);
+        motif.onChange = [this] { recast(); if (proc.settings.motif > 0) say (U (MOTIFS[(size_t) proc.settings.motif].name) + ": " + U (MOTIFS[(size_t) proc.settings.motif].hint).toLowerCase()); };
+        weird.onChange = [this] { recast(); };
+        scene.onChange = [this] { Settings s = proc.settings; s.scene = scene.getSelectedId() - 1; proc.settings.scene = s.scene; if (proc.follow) proc.wearScene(); modified = true; refreshTitle(); studio.refresh(); repaintParts(); }; // no toca las notas
         genre.onChange = [this] { // el género propone escala y compás
             const auto& g = GENRES[(size_t) genre.getSelectedId() - 1];
             scale.setSelectedId (g.scale + 1, juce::dontSendNotification);
             sig.setSelectedId (g.sig + 1, juce::dontSendNotification);
-            progIndex = 0; clearStyle = true; read();
+            progIndex = 0; clearStyle = true; read(); proc.bpm = bpmOf (proc.settings);
         };
         mood.onChange = [this] {
             const int want = MOODS[(size_t) mood.getSelectedId() - 1].scale, own = GENRES[(size_t) genre.getSelectedId() - 1].scale;
@@ -578,7 +828,7 @@ public:
             Settings s = proc.settings;
             s.style = k + 1; s.genre = st.genre; s.scale = st.scale; s.sig = 0; s.prog = 0; s.chords = 0;
             s.voicing = 0; s.bassType = 0; s.melType = 0; s.pattern = 0; s.planCount = 0;
-            proc.remember(); proc.apply (taste.next (s, proc.session, false)); edited(); noteShown();
+            proc.remember(); proc.apply (taste.next (s, proc.session, false)); proc.bpm = st.bpm; edited(); noteShown();
             say ("Estilo " + U (st.name) + ": pon tu DAW en " + juce::String (st.bpm) + " BPM");
         };
         settings.add (key, "Tonalidad"); settings.add (scale, "Escala");
@@ -619,10 +869,10 @@ public:
         compact = c;
         small.setup (c ? brand::icon::grow : brand::icon::shrink, c ? "Vista completa" : "Vista compacta");
         openSettings (false);
-        for (auto* x : std::initializer_list<juce::Component*> { &genre, &mood, &guide, &capture, &gear, &song }) x->setVisible (! c);
+        for (auto* x : std::initializer_list<juce::Component*> { &genre, &mood, &motif, &weird, &scene, &guide, &capture, &gear, &song }) x->setVisible (! c);
         for (auto& v : views) v.setVisible (! c);
         suggest.setVisible (! c && ! heard.melody.empty());
-        if (c) for (auto* x : std::initializer_list<juce::Component*> { &roll, &drums, &fx, &info }) x->setVisible (false);
+        if (c) for (auto* x : std::initializer_list<juce::Component*> { &roll, &drums, &studio, &fx, &info }) x->setVisible (false);
         else showView (0);
         if (c) say (U ("Genera, escucha y arrastra. La flecha abre la vista completa"));
         setSize (c ? smallW : fullW, c ? smallH : fullH);
@@ -654,13 +904,13 @@ public:
         }
         put (capture, 40, 2); put (suggest, 40, 0);
         gear.setBounds (top.removeFromRight (40)); top.removeFromRight (8);
-        for (int i = 3; --i >= 0;) { views[i].setBounds (top.removeFromRight (40)); top.removeFromRight (4); }
+        for (int i = 4; --i >= 0;) { views[i].setBounds (top.removeFromRight (40)); top.removeFromRight (4); }
 
-        left = r.removeFromLeft (218); r.removeFromLeft (12);
+        left = r.removeFromLeft (238); r.removeFromLeft (12);
         auto right = r.removeFromRight (230); r.removeFromRight (12);
         song.setBounds (r.removeFromTop (44)); r.removeFromTop (8);
         centre = r;
-        for (auto* c : std::initializer_list<juce::Component*> { &roll, &drums, &fx }) c->setBounds (centre.reduced (12, 10));
+        for (auto* c : std::initializer_list<juce::Component*> { &roll, &drums, &studio, &fx }) c->setBounds (centre.reduced (12, 10));
         info.setBounds (centre.reduced (16, 14));
 
         dragAll.setBounds (right.removeFromBottom (50)); right.removeFromBottom (10);
@@ -668,13 +918,14 @@ public:
         for (auto& c : cards) { c.setBounds (right.removeFromTop (h)); right.removeFromTop (10); }
 
         auto l = left.reduced (14);
-        circle = l.removeFromTop (190).toFloat();
-        l.removeFromTop (34); genre.setBounds (l.removeFromTop (32));
-        l.removeFromTop (38); mood.setBounds (l.removeFromTop (32));
-        l.removeFromTop (38); chordsArea = l.removeFromTop (34);
-        l.removeFromTop (16); theoryArea = l.removeFromTop (106);
+        circle = l.removeFromTop (162).withSizeKeepingCentre (162, 162).toFloat();
+        l.removeFromTop (12);
+        for (auto* c : { &genre, &mood, &motif, &weird, &scene }) { c->setBounds (l.removeFromTop (30).withTrimmedLeft (66)); l.removeFromTop (5); }
+        l.removeFromTop (6); chordsArea = l.removeFromTop (34);
+        l.removeFromTop (9); theoryArea = l.removeFromTop (62);
         guide.setBounds (l.removeFromBottom (24));
-        statusArea = l.withTrimmedTop (4).withTrimmedBottom (6);
+        statusArea = l.removeFromBottom (36).withTrimmedBottom (4);
+        l.removeFromTop (6); directionArea = l.withTrimmedBottom (4);
     }
 
     void paint (juce::Graphics& g) override
@@ -689,25 +940,22 @@ public:
         {
             drawPanel (g, left.toFloat()); drawPanel (g, centre.toFloat());
             g.setColour (colour::ice);
-            g.drawFittedText (status, statusArea, juce::Justification::bottomLeft, 5, 1.0f);
+            g.drawFittedText (status, statusArea, juce::Justification::bottomLeft, 2, 0.85f);
+            g.setColour (colour::soft); g.setFont (bodyFont (12.5f));
+            g.drawFittedText (words, directionArea, juce::Justification::topLeft, 8, 0.9f);
         }
 
-        auto label = [&g] (const juce::String& t, int x, int y) {
-            g.setColour (colour::muted); g.setFont (bodyFont (12));
-            g.drawText (t, x, y, 190, 18, juce::Justification::centredLeft, false);
-        };
         if (! compact)
         {
-            label (U ("Género"), genre.getX(), genre.getY() - 21);
-            label (U ("Ánimo"), mood.getX(), mood.getY() - 21);
-            label (U ("Progresión"), chordsArea.getX(), chordsArea.getY() - 21);
+            g.setColour (colour::muted); g.setFont (bodyFont (12.5f));
+            for (auto* c : { &genre, &mood, &motif, &weird, &scene }) g.drawText (c->getTitle(), left.getX() + 14, c->getY(), 64, c->getHeight(), juce::Justification::centredLeft, false);
         }
         const auto& s = proc.settings;
         const int now = playingBar();
         for (int i = 0; i < 4; ++i)
         {
             const int bar = (now < 0 ? 0 : now / 4 * 4) + i;
-            const auto box = juce::Rectangle<float> (chordsArea.getX() + i * 48.5f, (float) chordsArea.getY(), 44.5f, 34);
+            const auto box = juce::Rectangle<float> (chordsArea.getX() + i * (chordsArea.getWidth() + 4) / 4.0f, (float) chordsArea.getY(), (chordsArea.getWidth() + 4) / 4.0f - 4, 34);
             drawPanel (g, box, bar == now ? colour::copper : colour::control);
             g.setColour (bar == now ? colour::ink : colour::copper); g.setFont (titleFont (13.5f));
             g.drawFittedText (chordInBar (proc.notes, s, bar), box.toNearestInt().reduced (2, 0), juce::Justification::centred, 1, 0.7f);
@@ -716,10 +964,11 @@ public:
 
         const auto& sc = SCALES[(size_t) s.scale];
         const int parent = (s.key - sc.parentOffset + 12) % 12;
-        auto line = [&] (int y, const juce::String& name, const juce::StringArray& items) {
-            label (name, theoryArea.getX(), theoryArea.getY() + y);
+        auto line = [&] (int y, const juce::String& name, const juce::StringArray& items, int offset) {
+            g.setColour (colour::muted); g.setFont (bodyFont (12.5f));
+            g.drawText (name, theoryArea.getX(), theoryArea.getY() + y, theoryArea.getWidth(), 20, juce::Justification::centredLeft, false);
             g.setColour (colour::text); g.setFont (bodyFont (14));
-            g.drawText (items.joinIntoString ("   "), theoryArea.getX(), theoryArea.getY() + y + 20, theoryArea.getWidth(), 20, juce::Justification::centredLeft, true);
+            g.drawText (items.joinIntoString ("  "), theoryArea.getX() + offset, theoryArea.getY() + y + (offset == 0 ? 19 : 0), theoryArea.getWidth() - offset, 20, juce::Justification::centredLeft, true);
         };
         juce::StringArray scaleNotes, friends;
         for (int st : sc.steps) scaleNotes.add (NOTE[(s.key + st) % 12]);
@@ -729,8 +978,8 @@ public:
         friends.add (sc.minor ? juce::String (NOTE[parent]) : juce::String (NOTE[(parent + 9) % 12]) + "m");
         for (int d : { 7, 5, 0 }) friends.add (NOTE[(base + d) % 12] + suffix);
         friends.removeString (own); friends.removeRange (3, friends.size());
-        line (0, "Notas de la escala", scaleNotes);
-        line (58, "Combina con (Camelot " + juce::String ((parent * 7 % 12 + 7) % 12 + 1) + (sc.minor ? "A)" : "B)"), friends);
+        line (0, "Notas de la escala", scaleNotes, 0);
+        line (42, "Combina con (" + juce::String ((parent * 7 % 12 + 7) % 12 + 1) + (sc.minor ? "A)" : "B)"), friends, 108);
 
         // Círculo de quintas
         const auto c = circle.getCentre();
@@ -748,14 +997,14 @@ public:
                 g.fillPath (w);
                 const float rad = outer * (1 + inner) / 2;
                 g.setColour (on ? colour::ink : dist < 2 ? colour::text : colour::muted);
-                g.setFont (bodyFont (ring == 0 ? 13.0f : 11.0f, on));
+                g.setFont (bodyFont (ring == 0 ? 12.0f : 10.0f, on));
                 g.drawText (juce::String (NOTE[(i * 7 + (ring == 0 ? 0 : 9)) % 12]) + (ring ? "m" : ""), juce::Rectangle<float> (36, 18).withCentre (
                     { c.x + rad * std::sin (i * step), c.y - rad * std::cos (i * step) }), juce::Justification::centred, false);
             }
-        g.setColour (juce::Colours::white); g.setFont (titleFont (24));
+        g.setColour (juce::Colours::white); g.setFont (titleFont (20));
         g.drawText (own, juce::Rectangle<float> (74, 30).withCentre ({ c.x, c.y - 6 }), juce::Justification::centred, false);
         g.setColour (colour::soft); g.setFont (bodyFont (11));
-        g.drawFittedText (U (sc.name).upToFirstOccurrenceOf (" (", false, false), juce::Rectangle<float> (68, 24).withCentre ({ c.x, c.y + 18 }).toNearestInt(), juce::Justification::centredTop, 2, 1.0f);
+        g.drawFittedText (U (sc.name).upToFirstOccurrenceOf (" (", false, false), juce::Rectangle<float> (60, 24).withCentre ({ c.x, c.y + 16 }).toNearestInt(), juce::Justification::centredTop, 2, 1.0f);
     }
 
     void mouseDown (const juce::MouseEvent& e) override // clic en el círculo = cambiar tonalidad
@@ -779,7 +1028,11 @@ private:
         c.onChange = [this] { read(); };
     }
     void say (const juce::String& s) { status = s; repaint (statusArea); }
-    void repaintParts() { for (auto& c : cards) c.repaint(); repaint (left); }
+    void repaintParts()
+    {
+        const auto [s, n] = idea(); words = direction (s, n);
+        for (auto& c : cards) c.repaint(); repaint (left);
+    }
     void edited() { modified = true; roll.fit(); show(); } // tras cambiar la idea
     void openSettings (bool open)
     {
@@ -842,12 +1095,16 @@ private:
         juce::PopupMenu menu;
         menu.setLookAndFeel (&look);
         const int count = (int) std::size (PRESETS), total = count + (int) favourites().size();
-        menu.addSectionHeader ("Presets");
-        for (int i = 0; i < total; ++i)
+        juce::PopupMenu group; juce::String title;
+        auto close = [&] { if (title.isNotEmpty()) menu.addSubMenu (title, group); group.clear(); };
+        for (int i = 0; i < count; ++i)
         {
-            if (i == count) menu.addSectionHeader ("Mis favoritos");
-            menu.addItem (i + 1, nameOf (i), true, i == currentIndex);
+            if (U (PRESETS[i].group) != title) { close(); title = U (PRESETS[i].group); }
+            group.addItem (i + 1, nameOf (i), true, i == currentIndex);
         }
+        close();
+        if (total > count) menu.addSectionHeader ("Mis favoritos");
+        for (int i = count; i < total; ++i) menu.addItem (i + 1, nameOf (i), true, i == currentIndex);
         juce::Component::SafePointer<MainView> safe (this);
         menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&browser).withMinimumWidth (browser.getWidth()),
                             [safe] (int r) { if (safe != nullptr && r > 0) safe->load (r - 1); });
@@ -859,6 +1116,7 @@ private:
         Settings s = proc.settings;
         s.key = key.getSelectedId() - 1; s.scale = scale.getSelectedId() - 1; s.genre = genre.getSelectedId() - 1;
         s.sig = sig.getSelectedId() - 1; s.bars = bars.getSelectedId(); s.mood = mood.getSelectedId() - 1;
+        s.motif = motif.getSelectedId() - 1; s.weird = weird.getSelectedId() - 1;
         s.part = part.getSelectedId() - 1;
         if (clearStyle) { s.style = 0; clearStyle = false; }
         s.pattern = pattern.getSelectedId() - 1;
@@ -872,6 +1130,15 @@ private:
         edited();
     }
 
+    void recast() // motivo o rareza nuevos: la mejor melodía con ese carácter
+    {
+        Settings s = proc.settings;
+        s.motif = motif.getSelectedId() - 1; s.weird = weird.getSelectedId() - 1;
+        proc.remember(); s = taste.next (s, proc.session, false);
+        proc.apply (s, s.weird != proc.settings.weird || tricksOf (s) != tricksOf (proc.settings) ? 30 : 2 | 16); // un acorde prestado cambia todas las partes
+        edited(); noteShown();
+    }
+
     void change (int what) // 1 melodía, 2 acordes, 3 bajo, 4 todo
     {
         auto& r = juce::Random::getSystemRandom();
@@ -880,7 +1147,8 @@ private:
         if (what == 1 || what == 4) s = taste.next (s, proc.session, what == 4);
         if (what == 2) { s.prog = (s.prog + 1 + r.nextInt (PROGRESSIONS - 1)) % PROGRESSIONS; s.planCount = 0; }
         if (what == 3 || what == 4) s.bassSeed = 1 + r.nextInt (1000000);
-        const int parts[] = { 0, 2 | 16, 4, 8, 30 };
+        const bool loan = ((tricksOf (s) | tricksOf (proc.settings)) & (1 << trLoan)) != 0; // la melodía rara puede pedir otros acordes
+        const int parts[] = { 0, loan ? 30 : 2 | 16, 4, 8, 30 };
         proc.apply (s, parts[what]); edited(); noteShown();
     }
 
@@ -923,14 +1191,14 @@ private:
         say (done.isEmpty() ? U ("No encontré nada flojo. Te propongo otro final para la frase") : U ("Corregido: ") + done.joinIntoString (", "));
     }
 
-    void showView (int v) // 0 piano roll, 1 batería, 2 sonido y FX, 3 guía
+    void showView (int v) // 0 piano roll, 1 batería, 2 producción, 3 guía, 4 sonido y FX
     {
         if (compact) return;
-        roll.setVisible (v == 0); drums.setVisible (v == 1); fx.setVisible (v == 2); info.setVisible (v == 3);
-        for (int i = 0; i < 3; ++i) views[i].setToggleState (v == i, juce::dontSendNotification);
+        roll.setVisible (v == 0); drums.setVisible (v == 1); studio.setVisible (v == 2); fx.setVisible (v == 4); info.setVisible (v == 3);
+        for (int i = 0; i < 4; ++i) views[i].setToggleState (v == (i == 3 ? 4 : i), juce::dontSendNotification);
         for (int i = 0; i < 3; ++i) cards[i].setSelected (v == 0 && roll.part() == i + 1);
         say (U (v == 0 ? "Doble clic en el piano roll para crear o borrar una nota"
-              : v == 1 ? "Clic en una casilla para editar. Suena por el canal MIDI 10" : ""));
+              : v == 1 ? "Arrastra el nombre de una pieza para llevarte solo esa" : v == 2 ? "Clic en un sonido para cambiarlo" : ""));
     }
     void toggleCapture()
     {
@@ -1055,6 +1323,8 @@ private:
         bars.setSelectedId (s.bars, juce::dontSendNotification);
         part.setSelectedId (s.part + 1, juce::dontSendNotification);
         mood.setSelectedId (s.mood + 1, juce::dontSendNotification);
+        motif.setSelectedId (s.motif + 1, juce::dontSendNotification); weird.setSelectedId (s.weird + 1, juce::dontSendNotification); scene.setSelectedId (s.scene + 1, juce::dontSendNotification);
+        studio.refresh();
         pattern.setSelectedId (s.pattern + 1, juce::dontSendNotification);
         cards[0].type.setSelectedId (s.melType + 1, juce::dontSendNotification);
         cards[1].type.setSelectedId (s.voicing * 10 + s.chords + 1, juce::dontSendNotification);
@@ -1070,6 +1340,7 @@ private:
         auto camelot = [&] (int pc, const char* l) { return juce::String ((pc * 7 % 12 + 7) % 12 + 1) + l; };
 
         juce::String t;
+        t << U ("DIRECCIÓN: ") << words << "\n\n";
         if (s.style > 0)
             t << "ESTILO: " << U (STYLES[s.style - 1].name) << " (pon tu DAW en " << STYLES[s.style - 1].bpm << " BPM)\n";
         if (s.part == 1) 
@@ -1082,7 +1353,7 @@ private:
         t << "NOTAS: ";
         for (int st : sc.steps) t << n (s.key + st) << " ";
         t << U ("\n\nPROGRESIÓN SUGERIDA: ");
-        for (int i = 0; i < 4; ++i) t << chordName (s, plannedDegree (s, i)) << "  ";
+        for (int i = 0; i < 4; ++i) t << chordInBar (proc.notes, s, i) << "  "; // lo que suena, también si hay un acorde prestado
         t << U ("\nFrase: pregunta, respuesta, variación y cadencia");
         t << U ("\n\nACORDES DIATÓNICOS: ");
         for (int d = 0; d < 7; ++d) t << chordName (s, d) << " ";
@@ -1104,26 +1375,27 @@ private:
     SongBar song;
     PianoRoll roll;
     DrumView drums;
+    StudioView studio;
     FxView fx;
     PartCard cards[3];
     SettingsPanel settings;
     juce::TextEditor info;
     using B = brand::Button;
-    B play { B::filled }, previous, browser, following, like, dislike, gen { B::primary }, back, small, capture, suggest, views[3], gear;
+    B play { B::filled }, previous, browser, following, like, dislike, gen { B::primary }, back, small, capture, suggest, views[4], gear;
     B guide { B::quiet }, advanced { B::row }, mine { B::row }, save { B::row };
     DragButton dragAll { B::filled };
     juce::ToggleButton autoBtn;
-    juce::ComboBox key, scale, genre, sig, bars, mood, ref, part, pattern, zoom;
+    juce::ComboBox key, scale, genre, sig, bars, mood, motif, weird, scene, ref, part, pattern, zoom;
     juce::TooltipWindow tips { this, 600 };
     Analysis heard;
     Ideas ideas;
     Taste taste;
     Settings draft;
     juce::Array<int> refGenre;
-    juce::String status, current;
+    juce::String status, current, words;
     bool clearStyle = false, modified = false, compact = false;
     int progIndex = -1, lastBlock = 0, lastBar = -1, currentIndex = -1;
-    juce::Rectangle<int> left, centre, browserArea, statusArea, chordsArea, theoryArea;
+    juce::Rectangle<int> left, centre, browserArea, statusArea, chordsArea, theoryArea, directionArea;
     std::unique_ptr<juce::FileChooser> chooser;
     juce::Rectangle<float> circle;
 };

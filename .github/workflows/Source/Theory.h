@@ -62,7 +62,8 @@ struct Settings { int key = 9, scale = 5, genre = 0, sig = 0, bars = 4, mood = 1
     int songCount = 10;
     std::array<uint8_t, 24> song { { 1, 2, 3, 4, 2, 5, 3, 4, 2, 6 } }; // tipo de sección + 16 * versión
     int planCount = 0;                                               // acordes propios (captura); 0 = los de prog
-    std::array<int8_t, 8> plan {}; };
+    std::array<int8_t, 8> plan {};
+    int motif = 0, weird = 0, scene = 0; };                          // MOTIFS; 0 normal, 1 raro, 2 muy raro; 0 = escena automática
 // part: 0 loop, 1 canción completa, 2 verso, 3 pre, 4 coro, 5 puente, 6 outro, 7 drop, 8 intro
 // voicing: 0 automático, 1 con 7ma, 2 abiertos, 3 con 9na, 4 tríadas
 
@@ -120,13 +121,15 @@ inline void useStructure (Settings& s, const std::vector<uint8_t>& song)
 }
 
 // Progresiones comunes en éxitos, por modo (grados, 0 = I)
-static const int MORE[2][12][4] = {
- { {0,4,5,3},{5,3,0,4},{3,0,4,5},{0,2,3,4},{0,3,5,4},{1,4,0,5},{3,4,2,5},{0,5,1,4},{5,4,3,4},{0,3,0,4},{3,3,5,4},{0,2,5,3} },
- { {0,5,2,6},{0,3,5,6},{5,6,0,0},{0,2,6,3},{5,2,6,0},{0,6,5,6},{3,0,6,5},{0,0,5,6},{5,6,0,2},{0,4,5,2},{3,5,0,6},{0,2,5,4} } };
-constexpr int PROGRESSIONS = 16;
+static const int MORE[2][20][4] = {
+ { {0,4,5,3},{5,3,0,4},{3,0,4,5},{0,2,3,4},{0,3,5,4},{1,4,0,5},{3,4,2,5},{0,5,1,4},{5,4,3,4},{0,3,0,4},{3,3,5,4},{0,2,5,3},
+   {3,1,5,0},{3,0,1,5},{3,0,5,5},{1,1,4,0},{3,4,0,5},{3,2,5,0},{5,3,4,0},{0,1,3,0} },
+ { {0,5,2,6},{0,3,5,6},{5,6,0,0},{0,2,6,3},{5,2,6,0},{0,6,5,6},{3,0,6,5},{0,0,5,6},{5,6,0,2},{0,4,5,2},{3,5,0,6},{0,2,5,4},
+   {5,3,0,2},{5,3,0,6},{0,2,6,5},{0,4,6,3},{0,6,5,4},{5,5,3,0},{3,0,5,6},{5,2,3,0} } };
+constexpr int PROGRESSIONS = 24; // las 8 últimas filas salen de estudiar los temas más escuchados; añadir solo al final
 inline const int* progression (const Settings& s)
 {
-    if (s.prog >= 4) return MORE[SCALES[(size_t) s.scale].minor ? 1 : 0][juce::jmin (s.prog - 4, 11)];
+    if (s.prog >= 4) return MORE[SCALES[(size_t) s.scale].minor ? 1 : 0][juce::jmin (s.prog - 4, 19)];
     static const int POOL[2][3][4] = { { {0,4,5,3}, {0,5,3,4}, {0,3,4,3} }, { {0,5,2,6}, {0,3,5,4}, {0,6,5,6} } };
     const auto& g = GENRES[(size_t) s.genre];
     const auto& m = MOODS[(size_t) s.mood];

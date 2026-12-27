@@ -88,22 +88,23 @@ inline Flaws flawsOf (const std::vector<Note>& notes, const Settings& s)
     const auto l = limitsOf (s);
     const auto m = leadOf (notes);
     const bool free = s.pattern == 0 && s.melType < 5; // lo que eligió el usuario no es un defecto
+    const int ok = allowed (s); // lo que el motivo busca tampoco
     std::array<int, 24> lengths {};
     for (auto& n : m) ++lengths[(size_t) juce::jlimit (0, 23, juce::roundToInt (n.length * 4))];
     const double same = m.empty() ? 1.0 : *std::max_element (lengths.begin(), lengths.end()) / (double) m.size();
     auto over = [] (double v, double top, double unit) { return juce::jmax (0.0, (v - top) / unit); };
     Flaws w {};
-    w.square = free ? over (l.sync, f[fSync], 0.2) : 0;
-    w.runs = s.melType == 0 ? over (f[fRuns], 0.08, 0.12) : 0;
-    w.samey = free ? over (f[fBars], 0.82, 0.12) : 0;
-    w.loose = free ? over (0.3, f[fBars], 0.12) : 0;
-    w.crowded = free && s.energy <= 0 ? over (f[fDensity], l.maxDensity, 1.2) : 0;
-    w.empty = free && s.energy >= 0 ? over (l.minDensity, f[fDensity], 0.8) : 0;
+    w.square = free && (ok & okSquare) == 0 ? over (l.sync, f[fSync], 0.2) : 0;
+    w.runs = s.melType == 0 && (ok & okRuns) == 0 ? over (f[fRuns], 0.08, 0.12) : 0;
+    w.samey = free && (ok & okSamey) == 0 ? over (f[fBars], 0.82, 0.12) : 0;
+    w.loose = free && (ok & okLoose) == 0 ? over (0.3, f[fBars], 0.12) : 0;
+    w.crowded = free && (ok & okCrowded) == 0 && s.energy <= 0 ? over (f[fDensity], l.maxDensity, 1.2) : 0;
+    w.empty = free && (ok & okEmpty) == 0 && s.energy >= 0 ? over (l.minDensity, f[fDensity], 0.8) : 0;
     w.clash = (double) clashes (notes).size() / juce::jmax (1.0, m.size() * 0.12);
-    w.narrow = over (5, f[fRange], 2); w.wide = s.melType == 7 ? 0 : over (f[fRange], 16, 3);
-    w.stuck = over (f[fRepeat], 0.5, 0.15);
-    w.breath = free ? over (0.16, f[fAir], 0.08) : 0;
-    w.stiff = free ? over (same, 0.72, 0.15) : 0;
+    w.narrow = over (5, f[fRange], 2); w.wide = s.melType == 7 || (ok & okWide) != 0 ? 0 : over (f[fRange], 16, 3);
+    w.stuck = (ok & okStuck) != 0 ? 0 : over (f[fRepeat], 0.5, 0.15);
+    w.breath = free && (ok & okBreath) == 0 ? over (0.16, f[fAir], 0.08) : 0;
+    w.stiff = free && s.motif == 0 ? over (same, 0.72, 0.15) : 0;
     return w;
 }
 inline double quality (const std::vector<Note>& notes, const Settings& s) // 0 = sin defectos

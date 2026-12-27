@@ -71,6 +71,10 @@ namespace icon
     inline constexpr Icon shrink { "M8 3V8H3M12 17V12H17M8 8L3 3M12 12L17 17", "" };
     inline constexpr Icon grow   { "M3 8V3H8M17 12V17H12M3 3L8 8M17 17L12 12", "" };
     inline constexpr Icon plus   { "M10 4V16M4 10H16", "" };
+    inline constexpr Icon layers { "M3 7L10 3.5L17 7L10 10.5ZM3 10.5L10 14L17 10.5M3 14L10 17.5L17 14", "" };
+    inline constexpr Icon window { "M3 4H17V16H3ZM3 7.5H17", "" };
+    inline constexpr Icon mute   { "M3 8H6L10 4.5V15.5L6 12H3ZM13 8L17 12M17 8L13 12", "" };
+    inline constexpr Icon speaker{ "M3 8H6L10 4.5V15.5L6 12H3ZM13 7.5A3.5 3.5 0 0 1 13 12.5", "" };
     inline constexpr Icon save   { "M10 3V12M6 8.5L10 12.5L14 8.5M3 16.5H17", "" };
 }
 inline void draw (juce::Graphics& g, const Icon& i, juce::Rectangle<float> box, juce::Colour c)

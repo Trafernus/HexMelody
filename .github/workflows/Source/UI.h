@@ -32,7 +32,7 @@ class PianoRoll : public juce::Component, private juce::Timer
 public:
     explicit PianoRoll (HexProcessor& p) : proc (p)
     {
-        static const char* const NAMES[] = { "Menos notas", "Más notas", "Corto", "Largo", "Octava −", "Octava +" };
+        static const char* const NAMES[] = { "Menos", "Más", "Corto", "Largo", "Octava −", "Octava +" };
         for (int i = 0; i < 6; ++i)
         {
             btn[i].setButtonText (U (NAMES[i]));
@@ -42,10 +42,12 @@ public:
         fix.setIcon (brand::icon::spark); fix.setButtonText ("Arreglar"); fix.setTint (brand::colour::ice);
         fix.setTooltip (U ("Conserva la idea y corrige solo lo flojo de la melodía"));
         addAndMakeVisible (fix);
+        scaleMode.onClick = [this] { proc.scaleOnly = ! proc.scaleOnly; fit(); };
+        addAndMakeVisible (scaleMode);
         startTimerHz (30);
     }
     std::function<void()> onEdit, beforeEdit;
-    brand::Button fix { brand::Button::quiet };
+    brand::Button fix { brand::Button::quiet }, scaleMode { brand::Button::quiet };
     void goTo (double beat)
     {
         offset = juce::jlimit (0.0, juce::jmax (0.0, loopLength (proc.settings) - view()), beat);
@@ -59,7 +61,8 @@ public:
         auto row = getLocalBounds().removeFromBottom (28);
         row.removeFromLeft (64); // nombre de la parte
         for (auto& b : btn) b.setBounds (row.removeFromLeft (b.idealWidth() - 2));
-        fix.setBounds (row.removeFromRight (fix.idealWidth() + 12));
+        fix.setBounds (row.removeFromRight (fix.idealWidth() + 12)); row.removeFromRight (6);
+        scaleMode.setBounds (row.removeFromRight (scaleMode.idealWidth()));
         fit();
     }
 
@@ -69,23 +72,26 @@ public:
         for (auto& n : proc.notes) if (n.channel == tab) { a = juce::jmin (a, n.pitch); b = juce::jmax (b, n.pitch); }
         if (a > b) { a = 60; b = 72; }
         lo = a - 4; hi = juce::jmax (b + 4, lo + 18);
-        repaint();
+        scaleMode.setButtonText (U (proc.scaleOnly ? "Ver todas" : "Solo escala")); scaleMode.setToggleState (proc.scaleOnly, juce::dontSendNotification);
+        scaleMode.setTooltip (U (proc.scaleOnly ? "Vuelve al piano roll normal" : "Muestra solo las notas de la escala"));
+        const int w = scaleMode.idealWidth(); scaleMode.setBounds (fix.getX() - 6 - w, fix.getY(), w, fix.getHeight());
+        layout(); repaint();
     }
 
     void paint (juce::Graphics& g) override
     {
+        if (held < 0) layout();
         const auto a = area();
-        const float row = a.getHeight() / (float) (hi - lo + 1);
+        const float row = rowHeight();
         const auto& s = proc.settings;
-        for (int p = lo; p <= hi; ++p)
+        for (int p : shown)
         {
-            const bool black = juce::MidiMessage::isMidiNoteBlack (p);
-            bool inScale = false;
-            for (int st : SCALES[(size_t) s.scale].steps) inScale = inScale || (s.key + st) % 12 == p % 12;
+            const bool black = juce::MidiMessage::isMidiNoteBlack (p), inScale = fits (p);
             if (inScale) { g.setColour (juce::Colour (0xff8fb6e0).withAlpha (0.05f)); g.fillRect (a.getX(), y (p), a.getWidth(), row - 1); }
             g.setColour (black ? juce::Colour (0xff17263b) : juce::Colour (0xffaebccc));
             g.fillRect (0.0f, y (p), black ? 28.0f : 38.0f, row - 1);
-            if (p % 12 == s.key)
+            if (proc.scaleOnly && ! inScale) { g.setColour (brand::colour::copper.withAlpha (0.12f)); g.fillRect (a.getX(), y (p), a.getWidth(), row - 1); }
+            if (p % 12 == s.key || proc.scaleOnly)
             {
                 g.setColour (black ? brand::colour::text : brand::colour::ink); g.setFont (brand::bodyFont (10, true));
                 g.drawText (juce::String (NOTE[p % 12]) + juce::String (p / 12 - 1), juce::Rectangle<float> (0, y (p), black ? 25.0f : 34.0f, row), juce::Justification::centredRight, false);
@@ -114,7 +120,7 @@ public:
             for (int pass = 0; pass < 2; ++pass) // primero las otras partes, atenuadas
                 for (auto& n : proc.notes)
                 {
-                    if ((n.channel == tab) != (pass == 1)) continue;
+                    if ((n.channel == tab) != (pass == 1) || (pass == 0 && proc.scaleOnly && rowOf (n.pitch) < 0)) continue;
                     const auto r = box (n);
                     const auto c = partColour (n.channel);
                     if (pass == 1) // resplandor de la parte que se edita
@@ -137,7 +143,7 @@ public:
     {
         held = hit (e.position); moved = false;
         if (held < 0) return;
-        original = proc.notes[(size_t) held];
+        original = proc.notes[(size_t) held]; startRow = juce::jmax (0, rowOf (original.pitch));
         stretch = e.position.x > box (original).getRight() - 7;
     }
     void mouseDrag (const juce::MouseEvent& e) override
@@ -146,11 +152,11 @@ public:
         if (! moved && beforeEdit) beforeEdit();
         moved = true;
         const double dt = snap (e.getDistanceFromDragStartX() / area().getWidth() * view());
-        const int dp = juce::roundToInt (-e.getDistanceFromDragStartY() / (area().getHeight() / (hi - lo + 1)));
+        const int to = shown[(size_t) juce::jlimit (0, (int) shown.size() - 1, startRow + juce::roundToInt (e.getDistanceFromDragStartY() / rowHeight()))]; // en modo escala salta de nota en nota
         proc.edit (tab, [&] (std::vector<Note>& v) {
             auto& n = v[(size_t) held];
             if (stretch) n.length = juce::jlimit (0.125, loopLength (proc.settings) - n.start, original.length + dt);
-            else { n.start = juce::jlimit (0.0, loopLength (proc.settings) - n.length, original.start + dt); n.pitch = juce::jlimit (lo, hi, original.pitch + dp); }
+            else { n.start = juce::jlimit (0.0, loopLength (proc.settings) - n.length, original.start + dt); n.pitch = to; }
         });
         repaint();
         if (onEdit) onEdit();
@@ -162,7 +168,7 @@ public:
         if (beforeEdit) beforeEdit();
         const int i = hit (e.position);
         const double t = std::floor ((offset + (e.position.x - area().getX()) / area().getWidth() * view()) * 4) / 4;
-        const int p = hi - (int) ((e.position.y - area().getY()) / (area().getHeight() / (hi - lo + 1)));
+        const int p = shown[(size_t) juce::jlimit (0, (int) shown.size() - 1, (int) ((e.position.y - area().getY()) / rowHeight()))];
         proc.edit (tab, [&] (std::vector<Note>& v) {
             if (i >= 0) v.erase (v.begin() + i);
             else v.push_back ({ tab, p, 96, t, 0.5 });
@@ -224,10 +230,27 @@ private:
     double view() const { return juce::jmin (loopLength (proc.settings), 8 * barLength()); }
     static double snap (double t) { return std::round (t * 4) / 4; }
     float x (double t) const { return area().getX() + (float) ((t - offset) / view()) * area().getWidth(); }
-    float y (int p) const { return area().getY() + (hi - p) * area().getHeight() / (hi - lo + 1); }
+    bool fits (int p) const { for (int st : SCALES[(size_t) proc.settings.scale].steps) if ((proc.settings.key + st) % 12 == p % 12) return true; return false; }
+    void layout() // filas visibles, de aguda a grave. En modo escala, una nota ajena solo sale si la melodía la usa
+    {
+        shown.clear();
+        for (int p = hi; p >= lo; --p)
+        {
+            bool in = ! proc.scaleOnly || fits (p);
+            for (auto& n : proc.notes) in = in || (n.channel == tab && n.pitch == p);
+            if (in) shown.push_back (p);
+        }
+    }
+    float rowHeight() const { return area().getHeight() / (float) juce::jmax (1, (int) shown.size()); }
+    int rowOf (int p) const { const auto i = std::find (shown.begin(), shown.end(), p); return i == shown.end() ? -1 : (int) (i - shown.begin()); }
+    float y (int p) const
+    {
+        if (const int r = rowOf (p); r >= 0) return area().getY() + (float) r * rowHeight();
+        return p > hi ? area().getY() - (float) (p - hi) * rowHeight() : area().getBottom() + (float) (lo - p) * rowHeight();
+    }
     juce::Rectangle<float> box (const Note& n) const
     {
-        return { x (n.start), y (n.pitch) + 1, juce::jmax (4.0f, x (n.start + n.length) - x (n.start) - 1), area().getHeight() / (hi - lo + 1) - 2 };
+        return { x (n.start), y (n.pitch) + 1, juce::jmax (4.0f, x (n.start + n.length) - x (n.start) - 1), rowHeight() - 2 };
     }
     int hit (juce::Point<float> p) const
     {
@@ -247,7 +270,8 @@ private:
     HexProcessor& proc;
     brand::Button btn[6] { Q, Q, Q, Q, Q, Q };
     Note original {};
-    int tab = 1, held = -1, lo = 56, hi = 80;
+    std::vector<int> shown;
+    int tab = 1, held = -1, lo = 56, hi = 80, startRow = 0;
     bool stretch = false, moved = false;
     double offset = 0;
 };

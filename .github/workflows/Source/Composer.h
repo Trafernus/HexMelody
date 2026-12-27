@@ -39,6 +39,48 @@ static const Voice VOICES[] = {
  { {"x...x.x.","x..x.x..","x.x.x...","x.....x.","..x.x.x.","x...x...","x..xx...","....x.x.","x.x...x."}, 26, 26, 22, 35, 40,
    {"x...............","x.......x.......","a","x...x...x...x...","x.....x.....x..."}, {"x.......x.......","x.....x.x.....x.","x.x.x.x.x.x.x.x.","x.......x...5..."} } };
 
+// Motivo: qué hace la melodía. Cambia células, saltos, silencios y forma. Añadir solo al final: los proyectos guardan el índice.
+enum { okSquare = 1, okCrowded = 2, okEmpty = 4, okSamey = 8, okStuck = 16, okBreath = 32, okRuns = 64, okWide = 128, okLoose = 256, okSync = 512 }; // rasgos buscados, no defectos
+struct Motif { const char *name, *hint; std::vector<const char*> cells; int repeat, leap, ostinato, form; float gate; int allow; }; // -1 = lo del género
+static const std::vector<Motif> MOTIFS = {
+ { "Automático", "El que mejor le va al género", {}, -1,-1,-1,-1, 0, 0 },
+ { "Pregunta y respuesta", "Una frase pregunta y la otra contesta", {}, 22,20,0,6, 0, okLoose },
+ { "Hipnótico", "Pocas notas en bucle, para que se pegue", {"x..x..x.","x.x...x.","..x..x..","x..x....","x.....x."}, 40,18,100,2, 0.8f, okSamey|okEmpty|okStuck },
+ { "Rápido", "Muchas notas cortas, energía alta", {"x.xxx.xx","xx.xx.x.","x.xx.xxx","xxx.x.x.",".xx.xxx.","xxx..xx."}, 26,14,-1,-1, 0.25f, okCrowded|okBreath },
+ { "Lento", "Notas largas con mucho aire", {"x.......","x.....x.","....x...","x...x...","..x....."}, 12,30,-1,-1, 4.0f, okEmpty|okSquare|okLoose },
+ { "Caminante", "Paso constante, nota a nota, siempre avanza", {"x.x.x.x.","x.x.x...","x.x.xx..","x...x.x."}, 6,14,-1,-1, 0.45f, okSquare|okSamey|okBreath|okRuns },
+ { "Flotante", "Entra fuera del pulso y se queda colgada", {"...x....","..x...x.",".x....x.","...x..x.","......x."}, 14,30,-1,-1, 3.0f, okEmpty|okBreath|okLoose|okSync },
+ { "Entrecortado", "Golpes secos y silencios", {"x.x.....","x..x....","..xx....","xx......","....x.x.","x.xx...."}, 34,22,-1,-1, 0.2f, okEmpty|okLoose },
+ { "Hablado", "Casi rapeada: ritmo por delante de la nota", {"x.xx.xx.","xx.x.xx.",".xx.xxx.","x.xxx.x.","xx.xx..."}, 62,6,-1,-1, 0.25f, okCrowded|okStuck|okBreath|okSync },
+ { "Himno", "Notas grandes para cantar a coro", {"x..x....","x...x...","x.....x.","x..x..x."}, 14,46,0,1, 1.5f, okSquare|okEmpty|okWide },
+ { "Eco", "Suelta una figura corta y la repite más bajo", {"xx.x....","x.xx....","x..xx...","xxx....."}, 18,26,-1,1, 0.25f, okSamey },
+ { "Tresillo", "El 3-3-2 que mueve lo urbano y el afro", {"x..x..x.","x..x..x.","x..x....","..x..x.x"}, 28,20,40,-1, 0.7f, okSamey },
+ { "Saltarín", "Rebota entre notas lejanas", {"x.x..x..","x..x.x..",".x.x..x.","x.xx..x."}, 6,62,-1,-1, 0.25f, okWide },
+ { "Melisma", "Ráfagas que caen en una nota larga", {"xxxx....","..xxx...","xxx.....",".xxxx..."}, 8,14,-1,-1, 1.5f, okRuns|okCrowded } };
+inline int allowed (const Settings& s) { return MOTIFS[(size_t) s.motif].allow | (s.weird > 0 ? okWide | okLoose | okRuns : 0); }
+
+// Rareza: rompe una, dos o tres reglas elegidas por la semilla. La célula principal se conserva para que siga habiendo gancho.
+enum { trLoan, trOdd, trChromatic, trOctave, trShift, trHole, trRatchet, trCount };
+static const char* const TRICKS[trCount] = { "un acorde prestado de otra escala", "un ritmo impar que cruza los compases", "notas fuera de la escala que resuelven",
+    "saltos de octava inesperados", "el motivo entra corrido", "un silencio donde tocaba nota", "redobles sobre una misma nota" };
+inline int tricksOf (const Settings& s)
+{
+    if (s.weird <= 0) return 0;
+    Dice d (s.melSeed * 71LL + 13);
+    int mask = 0;
+    for (int left = s.weird == 1 ? 1 + d.below (2) : 3; left > 0;) { const int k = 1 << d.below (trCount); if ((mask & k) == 0) { mask |= k; --left; } }
+    return mask;
+}
+struct Loan { int degree, from, to, from2, to2; }; // el acorde y la nota de la escala que cambia ese compás
+static const Loan LOANS[2][3] = { { {3,9,8,-1,0}, {6,11,10,-1,0}, {5,9,8,4,3} }, { {3,8,9,-1,0}, {1,2,1,-1,0}, {4,10,11,-1,0} } };
+inline const Loan* loanAt (const Settings& s, const Block& b, int bar)
+{
+    if (s.planCount > 0 || b.type == secOutro || (tricksOf (s) & (1 << trLoan)) == 0) return nullptr;
+    Dice d (s.melSeed * 19LL + 3);
+    const int which = d.below (3), where = d.chance (65) ? 3 : 1;
+    return bar % 4 == where ? &LOANS[SCALES[(size_t) s.scale].minor ? 1 : 0][which] : nullptr;
+}
+
 inline int scalePitch (const std::vector<int>& st, int d) // admite grados negativos
 {
     const int n = (int) st.size(), oct = d >= 0 ? d / n : -((n - 1 - d) / n);
@@ -47,6 +89,7 @@ inline int scalePitch (const std::vector<int>& st, int d) // admite grados negat
 inline int degreeIn (const Settings& s, const Block& b, int bar) // acorde (grado) de un compás de la sección
 {
     static const int PRE[4][4] = { {3,4,3,4}, {5,5,6,6}, {3,3,4,4}, {5,6,3,4} }, BRIDGE[4][4] = { {5,3,5,4}, {3,3,5,5}, {2,6,5,4}, {5,4,3,4} };
+    if (const auto* loan = loanAt (s, b, bar)) return loan->degree;
     const int alt = Dice (s.prog * 131 + s.genre * 7 + b.take).below (4);
     int d;
     if (b.type == secPre) d = PRE[alt][bar % 4];
@@ -72,24 +115,61 @@ class SectionWriter
 public:
     SectionWriter (const Settings& settings, const Block& block, Idea& idea)
         : s (settings), b (block), out (idea), st (s.style > 0 ? &STYLES[s.style - 1] : nullptr), g (GENRES[(size_t) s.genre]), m (MOODS[(size_t) s.mood]),
-          mel (SCALES[(size_t) s.scale].steps), har (chordScale (s)), voice (VOICES[familyOf (s.genre)]),
+          mel (SCALES[(size_t) s.scale].steps), har (chordScale (s)), voice (VOICES[familyOf (s.genre)]), motive (MOTIFS[(size_t) s.motif]), tricks (tricksOf (s)),
           size ((int) mel.size()), steps (SIGS[s.sig].num * 16 / SIGS[s.sig].den), barLen (steps * 0.25),
           hook (b.type == secLoop || b.type == secChorus || b.type == secDrop || b.type == secIntro || b.type == secOutro),
           human (s.melSeed * 17LL + b.type), change (s.melSeed * 1009LL + b.type * 97 + b.occurrence * 13 + b.take * 7 + 5) {}
 
     void write()
     {
+        if (! motive.cells.empty()) voice.cells = motive.cells;
+        if (motive.repeat >= 0) voice.repeat = motive.repeat;
+        if (motive.ostinato >= 0) voice.ostinato = motive.ostinato;
+        // En los éxitos el verso va más hablado y el coro da saltos algo mayores
+        if (b.type == secVerse) voice.repeat = juce::jmin (65, voice.repeat + 12);
         writeChords();
         if (SECTIONS[b.type].bass) writeBass();
         const size_t from = out.notes.size();
-        if (SECTIONS[b.type].lead) writeLead();
+        if (SECTIONS[b.type].lead) { writeLead(); if (tricks != 0) bend (from); }
         for (size_t i = from; i + 1 < out.notes.size(); ++i) // una sola voz: nada se pisa
-            out.notes[i].length = juce::jlimit (0.1, juce::jmax (0.1, out.notes[i + 1].start - out.notes[i].start), out.notes[i].length);
+            out.notes[i].length = juce::jlimit (0.05, juce::jmax (0.05, out.notes[i + 1].start - out.notes[i].start), out.notes[i].length);
         const bool wants = b.type == secLoop ? (st == nullptr || st->counter) : b.type == secChorus ? b.occurrence > 0 || b.total == 1 : b.type == secIntro || b.type == secBridge;
         if (wants) writeAnswer (from);
     }
 
 private:
+    int chordOf (int bar) // prepara las escalas del compás: un acorde prestado cambia una nota
+    {
+        mel = SCALES[(size_t) s.scale].steps; har = chordScale (s);
+        if (const auto* l = loanAt (s, b, bar))
+            for (auto* v : { &mel, &har })
+                for (auto& x : *v) x = x == l->from ? l->to : x == l->from2 ? l->to2 : x;
+        return degreeIn (s, b, bar);
+    }
+    int rootOf (int bar) { const int d = chordOf (bar); return (s.key + scalePitch (har, d)) % 12; }
+    void bend (size_t from) // rarezas que se aplican sobre la melodía ya escrita
+    {
+        Dice d (s.melSeed * 43LL + (hook ? 0 : b.type) + 7);
+        std::vector<Note> m (out.notes.begin() + (std::ptrdiff_t) from, out.notes.end()), extra;
+        for (size_t i = 0; i < m.size(); ++i)
+        {
+            auto& n = m[i];
+            const bool weak = std::fmod (n.start + 0.02, 1.0) > 0.1;
+            if ((tricks & (1 << trChromatic)) != 0 && weak && n.length < 0.45 && i + 1 < m.size() && std::abs (m[i + 1].pitch - n.pitch) <= 4 && d.chance (45))
+                n.pitch = m[i + 1].pitch + (n.pitch > m[i + 1].pitch ? 1 : -1); // medio tono que resuelve en la siguiente
+            else if ((tricks & (1 << trOctave)) != 0 && weak && d.chance (30)) n.pitch += n.pitch > 72 ? -12 : 12;
+            if ((tricks & (1 << trRatchet)) != 0 && n.length > 0.4 && d.chance (s.weird == 1 ? 14 : 24))
+            {
+                const int parts = d.chance (50) ? 3 : 4; const double each = 0.5 / parts;
+                n.length = each * 0.9;
+                for (int k = 1; k < parts; ++k) { auto e = n; e.start += k * each; e.velocity = juce::jlimit (1, 127, n.velocity - 24 + k * 8); extra.push_back (e); }
+            }
+        }
+        out.notes.resize (from);
+        m.insert (m.end(), extra.begin(), extra.end());
+        std::stable_sort (m.begin(), m.end(), [] (const Note& a, const Note& c) { return a.start < c.start; });
+        out.notes.insert (out.notes.end(), m.begin(), m.end());
+    }
     void add (int ch, int pitch, int vel, double at, double len)
     {
         out.notes.push_back ({ ch, juce::jlimit (24, 108, pitch), juce::jlimit (1, 127, vel + human.below (9) - 4), b.start * barLen + at, len });
@@ -124,7 +204,7 @@ private:
         std::vector<int> prev;
         for (int bar = 0; bar < b.bars; ++bar)
         {
-            const int deg = degreeIn (s, b, bar);
+            const int deg = chordOf (bar);
             std::vector<int> pcs;
             const int root = scalePitch (har, deg);
             for (int k = 0; k < (col == 1 || (col == 3 && familyOf (s.genre) == famSoul) ? 4 : 3); ++k) pcs.push_back (((s.key + scalePitch (har, deg + 2 * k)) % 12 + 12) % 12);
@@ -184,7 +264,7 @@ private:
         const bool octaves = s.bassSeed != 0 && d.chance (45), approach = d.chance (60);
         for (int bar = 0; bar < b.bars; ++bar)
         {
-            const int root = (s.key + scalePitch (har, degreeIn (s, b, bar))) % 12, next = (s.key + scalePitch (har, degreeIn (s, b, (bar + 1) % b.bars))) % 12;
+            const int root = rootOf (bar), next = rootOf ((bar + 1) % b.bars);
             const bool drop = (b.type == secPre && bar == b.bars - 1) || (b.type == secOutro && bar >= b.bars / 2); // hueco antes del coro
             for (int i = 0; i < steps; ++i)
             {
@@ -212,9 +292,9 @@ private:
             Rhythm r;
             while ((int) r.size() < steps) for (const char* c = voice.cells[(size_t) d.below ((int) voice.cells.size())]; *c != 0 && (int) r.size() < steps; ++c) r.push_back (*c == 'x');
             const int n = hits (r);
-            if (n < 3 || n > steps * 5 / 8) continue;
+            if (n < (motive.allow & okEmpty ? 2 : 3) || n > steps * (motive.allow & okCrowded ? 13 : 10) / 16) continue;
             int off = 0; for (int i = 0; i < steps; ++i) if (r[(size_t) i] && i % 4 != 0) ++off;
-            if (off > 0) return r;
+            if (off > 0 || (motive.allow & okSquare) != 0) return r;
         }
     }
     void mutate (Rhythm& r, Dice& d, int times) const // mueve, quita o añade ataques sin perder la forma
@@ -242,7 +322,7 @@ private:
     std::vector<int> motif (Dice& d) const // movimientos por grados, relativos a la nota anterior
     {
         std::vector<int> mv { 0 };
-        const int leap = (voice.leap + (st ? st->leap : m.leap)) / 2;
+        const int leap = juce::jlimit (0, 80, (motive.leap >= 0 ? motive.leap : (voice.leap + (st ? st->leap : m.leap)) / 2) + (b.type == secVerse ? -8 : b.type == secChorus ? 5 : 0));
         int run = 0, last = 0;
         for (int i = 1; i < 20; ++i)
         {
@@ -252,7 +332,7 @@ private:
             else if (d.chance (leap)) x = (d.chance (50) ? 1 : -1) * (2 + d.below (3));
             else x = d.chance (60) && last != 0 ? (last > 0 ? 1 : -1) : d.chance (50) ? 1 : -1;
             run = x != 0 && std::abs (x) == 1 && x == last ? run + 1 : 0;
-            if (run >= 2) { x = d.chance (50) ? -2 * x : 0; run = 0; } // sin escaleras de ejercicio
+            if (run >= ((motive.allow & okRuns) != 0 ? 5 : 2)) { x = d.chance (50) ? -2 * x : 0; run = 0; } // sin escaleras de ejercicio
             mv.push_back (x); last = x;
         }
         return mv;
@@ -278,13 +358,13 @@ private:
     {
         // El material del gancho sale solo de la semilla: el coro repite la idea del loop
         Dice d (s.melSeed * 31LL + (hook ? 0 : b.type) + (hook ? 0 : b.take * 101));
-        const int density = s.pattern > 0 ? 0 : s.energy + (b.type == secVerse ? -1 : b.type == secPre ? 1 : b.type == secBridge ? -1 : 0);
+        const int density = s.pattern > 0 ? 0 : s.energy + (b.type == secVerse && s.motif == 0 ? 1 : b.type == secPre ? 1 : b.type == secBridge ? -1 : 0);
 
         Rhythm cell[3]; // A, B y C
         std::vector<int> moves[3];
         for (int k = 0; k < 3; ++k)
         {
-            if (st != nullptr && k < 2 && d.chance (45)) { cell[k] = parse (k == 0 ? st->q : st->a); mutate (cell[k], d, 1 + d.below (3)); }
+            if (st != nullptr && s.motif == 0 && k < 2 && d.chance (45)) { cell[k] = parse (k == 0 ? st->q : st->a); mutate (cell[k], d, 1 + d.below (3)); }
             else cell[k] = freshBar (d);
             moves[k] = motif (d);
         }
@@ -300,13 +380,21 @@ private:
         if (s.pattern > 0) { cell[0] = parse (PATTERNS[s.pattern - 1].q); cell[1] = parse (PATTERNS[s.pattern - 1].a); cell[2] = cell[0]; }
         else for (auto& c : cell) thin (c, d, density);
 
-        static const int FORM[6][4] = { {0,1,0,2}, {0,0,1,2}, {0,0,0,2}, {0,1,0,1}, {0,1,2,1}, {0,0,1,0} };
+        if (s.motif == 10) for (auto& c : cell) for (int i = steps / 2; i < steps; ++i) c[(size_t) i] = c[(size_t) (i - steps / 2)]; // el eco repite la figura
+        const bool freeRhythm = s.pattern == 0 && s.melType < 5;
+        if (freeRhythm && (tricks & (1 << trOdd)) != 0) // grupos de 3, 5 o 7 semicorcheas
+        {
+            const int group = 3 + 2 * d.below (3);
+            for (int i = 0; i < steps; ++i) cell[0][(size_t) i] = i % group == 0 || (group > 3 && i % group == 3);
+        }
+        static const int FORM[7][4] = { {0,1,0,2}, {0,0,1,2}, {0,0,0,2}, {0,1,0,1}, {0,1,2,1}, {0,0,1,0}, {0,1,0,1} };
         static const int LINE[6][4] = { {0,1,2,0}, {2,1,0,0}, {0,2,1,-1}, {0,0,3,1}, {1,0,2,0}, {0,-1,1,2} };
-        const int* form = FORM[d.below (6)];
+        const int drawn = d.below (6);
+        const int* form = FORM[motive.form >= 0 ? motive.form : drawn];
         const int* line = LINE[d.below (6)];
         const bool ostinato = s.melType == 0 && d.chance (voice.ostinato), pick = d.chance (voice.pickup), open = b.type != secOutro && d.chance (65);
         const int articulation = d.below (3), arp = d.below (4), end = d.below (3), lead = 1 + (end + arp) % 2; // lead: notas de anacrusa
-        const float gate = (st ? st->gate : 1.0f);
+        const float gate = motive.gate > 0 ? motive.gate : st ? st->gate : 1.0f;
         const int base = 60 + s.key - (s.key > 6 ? 12 : 0) + (st ? st->octave : m.octave) + 12 * s.lift;
         const int centre = size / 2 + (b.type == secVerse ? -2 : b.type == secPre ? 0 : b.type == secBridge ? 1 : 0);
         const int low = centre - size / 2 - 1, high = centre + size / 2 + 3;
@@ -315,7 +403,7 @@ private:
         int pos = centre, opening = centre;
         for (int bar = 0; bar < b.bars; ++bar)
         {
-            const int phrase = bar % 4, deg = degreeIn (s, b, bar);
+            const int phrase = bar % 4, deg = chordOf (bar);
             if (b.type == secIntro && phrase % 2 == 1) continue;     // adelanta el gancho a trozos
             if (b.type == secOutro && (bar == 1 || bar > 2)) continue; // lo va soltando
             const int k = form[phrase];
@@ -326,8 +414,11 @@ private:
                 if (phrase == 2 && k == form[0] && ! ostinato) mutate (r, d, 1);
                 if (later && phrase != 0 && change.chance (60)) mutate (r, change, 1);
             }
+            if (freeRhythm && phrase == 2 && (tricks & (1 << trShift)) != 0) std::rotate (r.begin(), r.end() - 3, r.end());
+            const bool hole = freeRhythm && phrase == 1 && (tricks & (1 << trHole)) != 0;
             std::vector<int> on;
             for (int i = 0; i < steps; ++i) if (r[(size_t) i]) on.push_back (i);
+            if (hole && on.size() > 2) on.resize (2);
             bool pickup = false;
             if (cadence && s.melType != 7)
             {
@@ -350,6 +441,7 @@ private:
                 {
                     int mv = moves[k][h % moves[k].size()];
                     if (phrase >= 2 && h + 2 >= on.size() && ! reuse) mv = mv == 0 ? 1 : -mv;
+                    if ((b.occurrence > 0 || b.take > 0) && phrase % 2 == 1 && h + 3 >= on.size()) mv += change.chance (50) ? 2 : -2; // al volver, la sección cierra de otra forma
                     const int up = s.melType == 1 || (s.melType == 3 && phrase < 2) || (s.melType == 4 && bar % 2 == 0) ? 1
                                  : s.melType == 2 || (s.melType == 3) || (s.melType == 4) ? -1 : 0;
                     if (up != 0 && mv * up < 0 && h % 4 != 3) mv = -mv;
@@ -362,7 +454,8 @@ private:
                 double len = last && cadence ? juce::jmin (next, 1.25 + 0.5 * end) : juce::jmin (next, (double) gate);
                 if (! last && articulation == 1 && h % 2 == 1) len = juce::jmin (len, 0.25);
                 if (! last && articulation == 2 && next <= 0.5) len = juce::jmin (len, 0.2);
-                if (s.melType == 6) len = next;
+                if (s.melType == 6 || (s.motif == 4 && next <= 6)) len = next;
+                if (hole && last) len = juce::jmin (next, 1.0);
 
                 const int pc = pcOf (pos);
                 const bool strong = i % 4 == 0 || len >= 0.7 || last;
@@ -379,7 +472,7 @@ private:
                     pitch = scalePitch (har, deg + 2 * (turn % 3)) + 12 * (turn / 3); if (pitch > 19) pitch -= 12;
                     len = juce::jmin (next, 0.5);
                 }
-                const int accent = i % 4 == 0 ? 100 : i % 2 == 0 ? 88 : 82;
+                const int accent = (s.motif == 10 && i >= steps / 2 ? -22 : 0) + (i % 4 == 0 ? 100 : i % 2 == 0 ? 88 : 82);
                 add (1, base + pitch, accent + (b.type == secIntro || b.type == secOutro ? -18 : b.type == secVerse ? -6 : 0) + (h == 0 ? 6 : 0),
                      bar * barLen + i * 0.25 + (g.swing && i % 4 == 2 ? 0.08 : 0.0), juce::jmax (0.12, len * 0.94));
             }
@@ -426,9 +519,10 @@ private:
     const Style* st;
     const Genre& g;
     const Mood& m;
-    const std::vector<int>& mel;
-    const std::vector<int>& har;
-    const Voice& voice;
+    std::vector<int> mel, har; // las del compás que se escribe
+    Voice voice;
+    const Motif& motive;
+    const int tricks;
     const int size, steps;
     const double barLen;
     const bool hook;
@@ -436,10 +530,18 @@ private:
     std::vector<std::vector<int>> tops;
 };
 
+inline int bpmOf (const Settings& s) { return s.style > 0 ? STYLES[(size_t) s.style - 1].bpm : GENRES[(size_t) s.genre].bpm; }
 inline Idea arrange (const Settings& s)
 {
     Idea idea { {}, 1, s.melType >= 1 && s.melType <= 4 ? s.melType % 4 : 0 };
     Block b;
     for (int i = 0; blockNumber (s, i, b); ++i) SectionWriter (s, b, idea).write();
+    const double end = loopLength (s);
+    for (auto& n : idea.notes) n.length = juce::jmin (n.length, end - n.start); // nada pasa del final del loop
+    std::vector<Note*> lead; // la melodía es de una voz: cada nota acaba donde empieza la siguiente
+    for (auto& n : idea.notes) if (n.channel == 1) lead.push_back (&n);
+    std::sort (lead.begin(), lead.end(), [] (const Note* x, const Note* y) { return x->start < y->start; });
+    for (size_t i = 1; i < lead.size(); ++i)
+        if (const double gap = lead[i]->start - lead[i - 1]->start; gap > 0.02) lead[i - 1]->length = juce::jmin (lead[i - 1]->length, gap);
     return idea;
 }

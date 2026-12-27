@@ -19,7 +19,27 @@ Sin instalar nada: sube esta carpeta a un repo de GitHub, abre Actions y descarg
    Arrastra un bloque para moverlo; clic de nuevo para duplicar, cambiar, quitar o pedir otra versión.
 6. Arrastra al DAW una parte (puntos de su tarjeta), una sección (bloque hacia abajo) o todo.
    Con la batería activada, "Arrastrar todo" y las secciones la incluyen.
-7. Tamaño: tira de la esquina inferior derecha. El botón de arriba a la derecha cambia a la vista compacta.
+7. **Motivo** dice qué hace la melodía (rápida, lenta, caminante, hipnótica...). **Rareza** rompe reglas a propósito.
+   **Escena** fija la dirección creativa y los sonidos sin tocar las notas; el texto de abajo la explica.
+8. **Solo escala**, bajo el piano roll, esconde las notas ajenas. Las que la melodía usa a propósito salen en cobre.
+9. Tamaño: tira de la esquina inferior derecha. El botón de arriba a la derecha cambia a la vista compacta.
+
+### Batería
+Hay un patrón para versos y otro para coros, y la canción alterna entre ellos. Clic en el nombre de una pieza para cambiar
+su sonido o cargar el tuyo; arrástralo para llevarte solo ese instrumento. **Arrastrar batería** crea una pista MIDI por
+instrumento. **Mi carpeta** arma el kit con tus muestras por su nombre (kick, snare, hat...).
+
+### Producción
+- **Autoproducir** pone un sonido a cada parte según la escena.
+- **Buscar mis VST** encuentra tus instrumentos VST3 y sus presets. No todos los VST enseñan sus presets: en esos, abre la
+  ventana, elige el sonido y pulsa el corazón. Un nombre descriptivo ("pluck de playa") ayuda a que Autoproducir lo elija.
+- Si un VST cierra el programa al cargarse, no se vuelve a abrir. Para reintentarlo, bórralo de `vst_bloqueados.txt`.
+- **Enviar al DAW**:
+  - Ableton Live: instala un conector la primera vez. Reinicia Live y elígelo en Preferencias > Link, Tempo y MIDI >
+    Superficie de control > GhostMelodys. Las pistas de audio necesitan Live 12.0.5; Live abre tus VST con su sonido inicial.
+  - Bitwig, Studio One (6.5+) o Cubase 14: guarda un `.dawproject` con notas, VST con su sonido y audio.
+  - Cualquier otro: carpeta con un WAV por pista y el MIDI.
+- El plugin tiene salidas separadas (melodía, acordes, bajo, contramelodía, batería) si las activas en el DAW.
 
 Escala, compás, sección, patrón, artista de referencia, tamaño, Auto y guardar .mid están en Ajustes.
 Las referencias usan rasgos de estilo (ritmo, acordes, registro); no copian canciones.

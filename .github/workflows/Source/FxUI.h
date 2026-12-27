@@ -136,19 +136,8 @@ private:
     }
     void scan()
     {
-        juce::Array<juce::File> roots;
-       #if JUCE_WINDOWS
-        roots.add (juce::File::getSpecialLocation (juce::File::globalApplicationsDirectory).getChildFile ("Common Files/VST3"));
-       #elif JUCE_MAC
-        roots.add (juce::File ("/Library/Audio/Plug-Ins/VST3"));
-        roots.add (juce::File ("~/Library/Audio/Plug-Ins/VST3"));
-       #else
-        roots.add (juce::File ("~/.vst3"));
-       #endif
         installed.clear();
-        for (auto& root : roots)
-            for (auto& f : root.findChildFiles (juce::File::findFilesAndDirectories, true, "*.vst3"))
-                if (! f.getParentDirectory().getFullPathName().contains (".vst3")) installed.addIfNotAlreadyThere (f.getFileNameWithoutExtension());
+        for (auto& f : Library::vst3Files()) installed.addIfNotAlreadyThere (f.getFileNameWithoutExtension());
         installed.sort (true);
         scanned = true;
     }
